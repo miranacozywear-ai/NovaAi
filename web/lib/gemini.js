@@ -155,7 +155,7 @@ async function generateText({ system, prompt, modelId = '', thinking = 'medium',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(payload)
       });
-      if (!resp.ok && useSearch && resp.status === 400) {
+      if (!resp.ok && useSearch && (resp.status === 400 || resp.status === 429)) {
         delete payload.tools;
         resp = await fetchImpl(url, {
           method: 'POST',
