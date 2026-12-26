@@ -1,6 +1,7 @@
 'use strict';
 
 const TTS_VOICES = Object.freeze([
+  { id: 'Fola', label: 'Fola · Wanita (Baru · Super Natural)' },
   { id: 'Aoede', label: 'Aoede · Wanita (Ramah & Natural)' },
   { id: 'Kore', label: 'Kore · Wanita (Tegas & Jelas)' },
   { id: 'Zephyr', label: 'Zephyr · Wanita (Cerah & Ceria)' },

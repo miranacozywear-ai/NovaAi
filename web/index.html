@@ -4804,6 +4804,7 @@
   }
 
   const GEMINI_TTS_VOICES=[
+    {id:'Fola',label:'Fola · Wanita (Baru · Super Natural)'},
     {id:'Aoede',label:'Aoede · Wanita (Ramah & Natural)'},
     {id:'Kore',label:'Kore · Wanita (Tegas & Jelas)'},
     {id:'Zephyr',label:'Zephyr · Wanita (Cerah & Ceria)'},
@@ -5428,7 +5429,7 @@
           wsOpened=true;
           if(!voiceCallActive||liveWs!==ws){ws.close();return;}
           const setupObj={
-            model:activeTok.model||'models/gemini-2.5-flash-native-audio-preview-12-2025',
+            model:activeTok.model||'models/gemini-4-live',
             generationConfig:{
               responseModalities:['AUDIO'],
               speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:activeTok.voice||chosenVoice}}}
@@ -5439,6 +5440,7 @@
             tools:[{
               functionDeclarations:[{
                 name:'cek_database_zandila',
+                behavior:'NON_BLOCKING',
                 description:'HANYA panggil alat ini jika pengguna jelas menanyakan data live Google Sheets Toko Zandila (stok pakaian/legging/shortpan/benang/karet, produk, habis/menipis, mutasi keluar/masuk, transaksi, terlaris, tren, estimasi restock, laporan/ringkasan gudang, atau arsip nota pemilik). JANGAN panggil untuk sapaan, basa-basi, terima kasih, atau pertanyaan umum.',
                 parameters:{
                   type:'OBJECT',
@@ -5497,6 +5499,7 @@
           }
           if(tier>=2){
             setupObj.contextWindowCompression={slidingWindow:{}};
+            setupObj.proactivity={proactiveVideo:true};
             setupObj.realtimeInputConfig={
               automaticActivityDetection:{
                 disabled:false,
@@ -5505,7 +5508,8 @@
                 prefixPaddingMs:100,
                 silenceDurationMs:200
               },
-              activityHandling:'START_OF_ACTIVITY_INTERRUPTS'
+              activityHandling:'START_OF_ACTIVITY_INTERRUPTS',
+              turnCoverage:'TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO'
             };
           }else if(tier===1){
             setupObj.realtimeInputConfig={
@@ -5530,6 +5534,12 @@
             else if(ev.data instanceof Blob)txt=await ev.data.text();
             msg=JSON.parse(txt);
           }catch(e){return;}
+          if(msg.goAway){
+            console.info('[Zandila Live] goAway received, reconnecting cleanly');
+            setVoiceTranscript('Menyegarkan koneksi suara live…',{actor:'Nova AI',placeholder:true});
+            setTimeout(()=>{if(voiceCallActive&&liveWs===ws){try{ws.close(1000,'goAway');}catch(e){} startGeminiLiveVoice();}},1500);
+            return;
+          }
           if(msg.setupComplete){
             clearTimeout(setupTimer);
             liveActive=true;liveSetupReady=true;liveVadTier=tier;
