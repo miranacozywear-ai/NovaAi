@@ -3554,7 +3554,7 @@
     const disabled=s.busy||s.readingFile;
     for(const key of ['send','attachBtn','aboutCreator','micBtn'])$(key).disabled=disabled;
     document.querySelectorAll('.suggestion').forEach(b=>b.disabled=disabled);
-    const modeLabel=opAllowed?'Pemilik':isOwner?'Pemilik · Baca saja':'Akses publik';
+    const modeLabel='Siap';
     $('status').textContent=s.busy?'Sedang diproses · percakapan baru tetap bisa dibuka':s.readingFile?'Membaca lampiran…':
       'Nova AI · '+modeLabel+(s.elapsed?' · '+s.elapsed+' dtk':'');
     if(typeof syncVoiceBusy==='function')syncVoiceBusy();

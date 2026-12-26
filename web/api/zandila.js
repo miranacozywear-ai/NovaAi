@@ -187,7 +187,7 @@ async function handlePureChat(reqObj, env, fetchImpl) {
     prompt: userPrompt,
     modelId: reqObj.modelId,
     thinking: isPsikotes ? 'high' : (complex ? (reqObj.thinking || 'medium') : (reqObj.thinking || 'low')),
-    maxOutputTokens: isPsikotes ? 2500 : (complex ? 2048 : 1024)
+    maxOutputTokens: isPsikotes ? 8192 : (complex ? 6144 : 4096)
   }, env, fetchImpl);
 
   return {
