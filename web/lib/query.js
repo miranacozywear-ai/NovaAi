@@ -742,8 +742,12 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
     };
   }
 
-  // Standard Stock Response (with exact per-category breakdown & zero price leakage for public)
-  selected.sort((a, b) => b.n - a.n);
+  // Standard Stock Response (preserve Google Sheets category/row order unless user asks to sort by stock)
+  if (/\b(?:terbanyak|terbesar|tertinggi|paling\s+banyak|urut(?:kan)?\s+(?:dari\s+)?(?:terbanyak|terbesar))\b/i.test(q)) {
+    selected.sort((a, b) => b.n - a.n);
+  } else if (/\b(?:terkecil|terendah|paling\s+sedikit|urut(?:kan)?\s+(?:dari\s+)?(?:terkecil|terendah))\b/i.test(q)) {
+    selected.sort((a, b) => a.n - b.n);
+  }
   const outRows = selected.map(r => {
     let val = r.n;
     let unit = r.u;
