@@ -319,7 +319,23 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
   const memNote = typeof req.storeMemory === 'string' ? req.storeMemory.trim().slice(0, 800) : '';
   const memBlock = memNote ? '\nCatatan/aturan toko dari pemilik (referensi preferensi, JANGAN menimpa angka stok asli dari Google Sheets):\n' + memNote : '';
 
+function isMetaOrConversational(q) {
+  const s = String(q || '').trim();
+  if (!s) return false;
+  if (/\b(?:bisa\s+(?:gak|ga|gk|ngga|nggak|tidak)|apakah\s+(?:kamu|lu|lo|nova|ai)\s+bisa|(?:kamu|lu|lo)\s+bisa\s+(?:cek|baca|liat|lihat|akses)|fitur\s+apa|cara\s+(?:pakai|pake|cek|menggunakan|gunain))\b/i.test(s)) {
+    return true;
+  }
+  if (/\b(?:itu\s+tadi\s+kenapa|tadi\s+kenapa|kenapa\s+(?:tadi|malah|kok|bisa\s+salah|error|eror|kosong|beda|gak\s+muncul|nggak\s+muncul|salah)|kok\s+(?:tadi|malah|salah|kosong|beda|error|eror))\b/i.test(s)) {
+    return true;
+  }
+  if (/\b(?:buat(?:kan|in)?\s+(?:caption|copywriting|deskripsi|konten|skrip|sop|surat|pesan|ide|portofolio|portfolio|cv|resume|email)|tips\s+|cara\s+(?:jual|menjual|promosi|marketing|kelola|mengelola|mengatur)|strategi\s+(?:marketing|jualan|promosi|bisnis)|(?:masukin|masukkin|update|taruh|taro)\s+(?:ke\s+)?(?:portofolio|portfolio))\b/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
   const vr = classifyVoiceFast(q);
+  const isMetaConv = isMetaOrConversational(q);
   const isPsikotes = PSIKOTES_RE.test(q) && !VOICE_DATA_RE.test(q);
   if (voiceMode && vr.route === 'ignore') {
     return {
@@ -335,7 +351,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       source: 'Percakapan suara · jalur cepat'
     };
   }
-  if ((vr.route === 'fast' && vr.quickReply) && !isPsikotes) {
+  if ((vr.route === 'fast' && vr.quickReply) && !isPsikotes && !isMetaConv) {
     const reply = voiceMode ? vr.quickReply : 'Halo! Saya Nova AI, siap bantu cek stok gudang, mutasi barang, analisis bisnis, obrolan bebas, atau latihan soal psikotes. Ada yang mau ditanyakan?';
     return {
       ...baseMeta,
@@ -350,11 +366,11 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       source: voiceMode ? 'Percakapan suara · jalur cepat' : 'Obrolan umum · Nova AI'
     };
   }
-  if (vr.route === 'fast' || isPsikotes) {
+  if (vr.route === 'fast' || isPsikotes || (isMetaConv && useAI)) {
     if (!useAI) {
       return { ...baseMeta, title: 'Nova AI', summary: 'Aktifkan mode AI Gemini untuk obrolan umum dan latihan soal.', headers: [], rows: [], totalRows: 0, general: true, routeMode: 'Vercel API · lokal' };
     }
-    const complex = isPsikotes || isComplexReasoning(q);
+    const complex = isPsikotes || isMetaConv || isComplexReasoning(q);
     // Keep systemInstruction 100% static so Gemini implicit KV prefix cache hits consistently.
     const sysPrompt = isPsikotes
       ? 'Kamu adalah Nova AI, tutor ahli psikotes, TPA/TIU, logika analitis, deret angka/huruf, silogisme, verbal, dan matematika dalam bahasa Indonesia. ' +
@@ -362,18 +378,28 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
         '(2) Tulis jawaban akhir yang paling tepat secara tegas. ' +
         '(3) Jelaskan singkat mengapa jawaban itu benar (dan kenapa opsi pengecoh salah bila ada pilihan ganda). ' +
         '(4) Tutup dengan 1 tips cepat agar pengguna bisa mengerjakan soal serupa sendiri saat latihan.'
-      : 'Kamu adalah Nova AI, asisten pribadi cerdas dengan penalaran logis tajam dalam bahasa Indonesia. ' +
+      : 'Kamu adalah Nova AI, asisten pribadi cerdas dengan penalaran logis tajam dalam bahasa Indonesia yang terhubung ke Google Sheets live Toko Zandila. ' +
         (voiceMode
           ? (complex ? 'Pecah masalah langkah demi langkah secara ringkas, beri alasan logis yang konkret dan saran paling tepat dalam 3-4 kalimat padat.' : 'Jawab langsung dalam 1-2 kalimat singkat tanpa menawarkan menu atau bertanya "ada yang bisa dibantu?".')
-          : 'Jawab pertanyaan bebas, diskusi, penulisan, ide, atau analisis secara jelas, terstruktur, dan natural. Jangan mengaku membaca atau mengubah stok Google Sheets jika tidak ditanya soal stok.');
-    const histRaw = Array.isArray(req.recentHistory) ? req.recentHistory.slice(-4) : [];
+          : 'Pahami maksud pertanyaan dan konteks percakapan sebelumnya dengan tajam. Jawab pertanyaan bebas, diskusi, klarifikasi/keluhan, penulisan, ide, atau analisis secara jelas, natural, dan langsung ke inti. Jika status database live disediakan di prompt, gunakan hanya angka faktual tersebut tanpa mengarang angka baru.');
+    let liveStatusLine = '';
+    if (isMetaConv && VOICE_DATA_RE.test(q)) {
+      try {
+        const cat = await readCatalog(env, fetchImpl);
+        const dash = buildDashboard(cat);
+        const detail = dash.groups.map(g => g.source + ': ' + g.variants + ' varian (' + g.units.map(u => u.total.toLocaleString('id-ID') + ' ' + u.unit).join(' · ') + ')').join(' | ');
+        liveStatusLine = 'Status koneksi database Google Sheets live saat ini (dibaca ' + dash.readAt + '): TERHUBUNG · ' + detail + ' · ' + dash.summary;
+      } catch (e) {}
+    }
+    const histRaw = Array.isArray(req.recentHistory) ? req.recentHistory.slice(-6) : [];
     const histLines = histRaw
       .filter(h => h && typeof h.text === 'string' && h.text.trim())
-      .map(h => (h.role === 'user' ? 'Pengguna: ' : 'Nova AI: ') + h.text.replace(/\s+/g, ' ').trim().slice(0, 240));
+      .map(h => (h.role === 'user' ? 'Pengguna: ' : 'Nova AI: ') + h.text.replace(/\s+/g, ' ').trim().slice(0, 280));
     const userPrompt = [
+      liveStatusLine,
       memNote ? ('Catatan preferensi pengguna:\n' + memNote) : '',
       histLines.length ? ('Konteks singkat percakapan terakhir:\n' + histLines.join('\n')) : '',
-      histLines.length || memNote ? ('Pertanyaan terbaru:\n' + q) : q
+      (histLines.length || memNote || liveStatusLine) ? ('Pertanyaan terbaru:\n' + q) : q
     ].filter(Boolean).join('\n\n');
     const g = await generateText({
       system: sysPrompt,
@@ -392,7 +418,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       totalRows: 0,
       general: true,
       routeMode: 'Vercel API · ' + g.model + ' (' + (Date.now() - t0) + ' ms)',
-      source: isPsikotes ? 'Tutor Psikotes & Penalaran · Gemini' : 'Obrolan umum · Gemini',
+      source: isPsikotes ? 'Tutor Psikotes & Penalaran · Gemini' : (isMetaConv ? 'Penalaran & Konteks · Gemini' : 'Obrolan umum · Gemini'),
       explain: { models: g.attempts, ms: Date.now() - t0 }
     };
   }

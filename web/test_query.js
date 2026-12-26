@@ -148,6 +148,37 @@ const { queryInventoryDirect, classifyVoiceFast } = require('./lib/query');
     assert.strictEqual(classifyVoiceFast('Cek data bisa gak lu?').route, 'data');
   });
 
+  // 10. Meta / capability / complaint / creative questions must NOT dump raw DB tables when useAI=true
+  const gemini = require('./lib/gemini');
+  const origGen = gemini.generateText;
+  let capturedPrompt = '';
+  gemini.generateText = async (opts) => {
+    capturedPrompt = opts.prompt;
+    return { text: 'Jawaban penalaran kontekstual.', model: 'mock-gemini', attempts: [] };
+  };
+  // Re-require query so mocked generateText is used if cached, or test via fresh require
+  delete require.cache[require.resolve('./lib/query')];
+  const { queryInventoryDirect: queryWithMockAI } = require('./lib/query');
+  for (const mq of [
+    'Cek data bisa gak lu?',
+    'Itu tadi kenapa gua kan mao cek stok',
+    'Buatin caption IG jualan legging spandek',
+    'Tips kelola stok gudang biar gak habis'
+  ]) {
+    await test('meta/reasoning routes to Gemini (no table dump): ' + mq, async () => {
+      capturedPrompt = '';
+      const r = await queryWithMockAI({
+        question: mq,
+        useAI: true,
+        recentHistory: [{ role: 'user', text: 'cek stok' }, { role: 'model', text: 'Stok saat ini: 13 varian' }]
+      }, false);
+      assert.strictEqual(r.general, true, 'Expected general=true for: ' + mq);
+      assert.strictEqual(r.rows.length, 0, 'Expected no raw table dump for: ' + mq);
+      assert(capturedPrompt.includes('Konteks singkat percakapan terakhir'), 'Expected recentHistory in prompt');
+    });
+  }
+  gemini.generateText = origGen;
+
   console.log('\nALL ' + passed + ' REGRESSION TESTS PASSED!');
 })().catch(err => {
   console.error('TEST FAILED:', err);

@@ -3987,10 +3987,17 @@
     const payload={question:q,useAI:isGeminiMode(),pendingId:s.pendingId||''};
     if(s.lastResult&&s.lastResult.dataset)payload.previousDataset=s.lastResult.dataset;
     try{
-      const turns=[...$('thread').querySelectorAll('.turn')].slice(-4).map(el=>{
+      const turns=[...$('thread').querySelectorAll('.turn')].slice(-6).map(el=>{
         const isUser=el.classList.contains('user');
-        const raw=isUser?(el.querySelector('.bubble')?.textContent||el.textContent||''):(el.querySelector('.response .md, .response .summary')?.textContent||'');
-        const txt=String(raw).replace(/\s+/g,' ').trim().slice(0,240);
+        let raw='';
+        if(isUser){
+          raw=el.querySelector('.bubble')?.textContent||el.textContent||'';
+        }else{
+          const h2=el.querySelector('.response h2')?.textContent?.trim()||'';
+          const body=el.querySelector('.response .md, .response .summary')?.textContent?.trim()||'';
+          raw=[h2,body].filter(Boolean).join(': ');
+        }
+        const txt=String(raw).replace(/\s+/g,' ').trim().slice(0,280);
         return txt?{role:isUser?'user':'model',text:txt}:null;
       }).filter(Boolean);
       if(turns.length)payload.recentHistory=turns;
