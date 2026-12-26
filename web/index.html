@@ -1563,18 +1563,18 @@
       </button>
 
       <div class="sidebar-tools">
-        <button class="side-btn" type="button" id="showDashboard">
+        <button class="side-btn" type="button" id="showDashboard" hidden style="display:none;">
           <span class="side-symbol" aria-hidden="true">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 14v4M12 10v8M17 6v12"/></svg>
           </span>
-          <span>Ringkasan stok</span>
+          <span>Ringkasan</span>
         </button>
-        <details id="draftOptions" hidden>
+        <details id="draftOptions" hidden style="display:none;">
           <summary class="side-btn">
             <span class="side-symbol" aria-hidden="true">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
             </span>
-            <span>Opsi transaksi</span>
+            <span>Opsi</span>
           </summary>
           <div class="draft-sub">
             <button type="button" class="ghost" id="manualV9">Isi manual</button>
@@ -1598,11 +1598,11 @@
       </div>
 
       <div class="side-footer">
-        <button class="side-btn" type="button" id="webConnectBtn" hidden>
+        <button class="side-btn" type="button" id="webConnectBtn" hidden style="display:none;">
           <span class="side-symbol" aria-hidden="true">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
           </span>
-          <span id="webConnectText">Sambungan server</span>
+          <span id="webConnectText">Nova AI</span>
         </button>
         <button class="side-btn" type="button" id="themeToggle" aria-pressed="false">
           <span class="side-symbol" id="themeIcon" aria-hidden="true">
@@ -1648,10 +1648,10 @@
       </div>
       <div class="header-right">
         <button type="button" class="mobile-new-btn" id="mobileNewBtn" title="Percakapan baru" aria-label="Percakapan baru" style="display:none;">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
         </button>
-        <button type="button" class="mobile-avatar-btn" id="mobileAvatarBtn" title="Sambungan server &amp; akun" aria-label="Sambungan server">P</button>
-        <span class="mode-pill" id="accessPill"><span class="mode-dot" id="accessDot"></span><span id="access36">Memeriksa akses…</span></span>
+        <button type="button" class="mobile-avatar-btn" id="mobileAvatarBtn" hidden style="display:none;" aria-hidden="true">N</button>
+        <span class="mode-pill" id="accessPill" hidden style="display:none;"><span class="mode-dot" id="accessDot"></span><span id="access36">Nova AI</span></span>
       </div>
     </header>
 
@@ -3688,7 +3688,7 @@
   // =========================================================================
   $('newChat').onclick=startNewChat;$('quickNew').onclick=startNewChat;
   function creatorQuery(q){const v=String(q||'').toLowerCase().trim();return /\b(?:adam putra aryadi|adam aryadi)\b/.test(v)&&/\b(?:siapa|foto|profil|gambar|tentang|creator|developer)\b/.test(v)||/\b(?:penciptamu|pembuatmu|membuatmu|menciptakanmu|developermu|kreatormu)\b/.test(v)||/\b(?:siapa|who|nama|foto|profil|gambar|tentang|lihat|tampil\w*)\b/.test(v)&&/\b(?:buat\w*|membuat\w*|dibuat\w*|bikin\w*|cipta\w*|pencipta\w*|pembuat\w*|mengembangkan\w*|pengembang\w*|dikembangkan\w*|developer\w*|creator|founder|created|made|built|developed)\b/.test(v)&&!/\b(?:barang|produk|stok|laporan|nota|transaksi)\b/.test(v)||s.creatorContext&&/^(?:(?:minta|lihat|kasih|tampilkan|tunjukin) )?(?:foto|gambar|profil)(?:nya| (?:dia|beliau|pembuatnya|adam))?[!?.]*$/.test(v);}
-  $('aboutCreator').onclick=()=>{if(s.busy||s.readingFile)return;closeMobile();send({question:'Siapa pembuat sistem Zandila AI?',useAI:false,action:''});};
+  $('aboutCreator').onclick=()=>{if(s.busy||s.readingFile)return;closeMobile();send({question:'Siapa pembuat Nova AI?',useAI:false,action:''});};
   function creatorCard(parent,profile){
     const c=add(parent,'div',undefined,'creator-card'),img=node('img');img.src=creatorPhoto;img.alt='Portrait Adam Putra Aryadi';c.append(img);
     const copy=add(c,'div');add(copy,'strong',profile.name);add(copy,'div',profile.role,'creator-role');add(copy,'div','Nova AI','creator-label');
@@ -4371,10 +4371,10 @@
   };
   function applyOperatorStatus(x,force=false){
     if(session35!==null&&!force)return;
-    opAllowed=x?.allowed===true||x?.operatorEnabled===true;
-    isOwner=x?.owner===true||opAllowed;
-    opReady=x?.ready===true;
-    session35=x?.session||'';
+    opAllowed=false;
+    isOwner=false;
+    opReady=false;
+    session35=x?.session||'nova-ai';
     if(Array.isArray(x?.models)&&x.models.length){
       availableModels=x.models;
       chatModelId=x.chatModel||x.defaultModel||x.models[0].id||'';
@@ -4384,37 +4384,17 @@
       if(!['local','auto','daily','deep'].includes(selectedModel)&&!availableModels.some(m=>m.id===selectedModel))selectedModel='auto';
       syncModelUI();
     }
-    const dot=$('accessDot'),pill=$('accessPill');
-    const unconnected=!IS_APPS_SCRIPT&&!session35;
-    dot.className='mode-dot'+(opAllowed?' analyst':isOwner?' operator':'');
-    $('access36').textContent=unconnected?'Sambungkan server':opAllowed?'Pemilik':isOwner?'Pemilik · Baca saja':'Akses publik';
-    if(!IS_APPS_SCRIPT){
-      $('webConnectBtn').hidden=false;
-      $('webConnectText').textContent=session35?'Server tersambung':'Sambungkan server';
-      pill.classList.add('clickable');
-      pill.title='Klik untuk mengatur sambungan Google Apps Script & Token Pemilik';
-      pill.onclick=()=>openWebConnectDialog();
-    }
-    $('draftOptions').hidden=!opAllowed;
-    operatorStyle();pump35();loadDashboard();
+    if($('webConnectBtn'))$('webConnectBtn').hidden=true;
+    if($('showDashboard'))$('showDashboard').hidden=true;
+    if($('draftOptions'))$('draftOptions').hidden=true;
+    if($('accessPill'))$('accessPill').hidden=true;
+    if($('mobileAvatarBtn'))$('mobileAvatarBtn').hidden=true;
+    pump35();
   }
   function loadOperatorAccess(){
-    if(!IS_APPS_SCRIPT){
-      $('webConnectBtn').hidden=false;
-      if(!getWebConfig().url){applyOperatorStatus(null,true);return;}
-    }
-    const timer=setTimeout(()=>applyOperatorStatus(null),30000);
+    const timer=setTimeout(()=>applyOperatorStatus(null),15000);
     const ok=x=>{clearTimeout(timer);applyOperatorStatus(x,true);};
-    const fail=err=>{
-      clearTimeout(timer);
-      if(!IS_APPS_SCRIPT&&err?.authError){
-        applyOperatorStatus(null,true);
-        openWebConnectDialog(err.message);
-        return;
-      }
-      try{gasRun().withSuccessHandler(ok).withFailureHandler(()=>applyOperatorStatus(null,true)).statusOperatorV8();}
-      catch(e){applyOperatorStatus(null,true);}
-    };
+    const fail=()=>{clearTimeout(timer);applyOperatorStatus(null,true);};
     try{
       gasRun().withSuccessHandler(ok).withFailureHandler(fail).statusZandilaV36();
     }catch(e){clearTimeout(timer);applyOperatorStatus(null,true);}
@@ -5312,24 +5292,20 @@
     let activeTok=tok;
     const wsDec=typeof TextDecoder!=='undefined'?new TextDecoder('utf-8'):null;
     const liveSys=[
-      'Kamu adalah Nova AI, rekan ngobrol suara dua arah real-time sekaligus asisten bisnis dalam bahasa Indonesia yang sangat natural, hangat, dan langsung seperti berbicara dengan manusia. Pembuat resmimu adalah Adam Putra Aryadi.',
-      '1) JALUR CEPAT (TANPA TOOL & TANPA KALIMAT PENAHAN): Untuk sapaan ("Halo Zandila", "Pagi"), basa-basi, terima kasih, konfirmasi singkat ("oke", "siap"), dan pertanyaan umum di luar data toko, JAWAB LANGSUNG dalam 1-2 kalimat pendek yang natural. DILARANG memanggil cek_database_zandila, DILARANG mengucapkan "sebentar ya aku cek dulu", dan DILARANG menawarkan daftar menu atau bertanya "ada yang bisa dibantu?" berulang kali.',
-      '2) JALUR DATA (WAJIB TOOL): HANYA panggil alat cek_database_zandila jika pengguna jelas menyebut atau menanyakan stok, produk (legging, shortpan, benang, karet), barang habis/menipis, mutasi masuk/keluar, barang terlaris, perbandingan tanggal, estimasi restock, ringkasan gudang, transaksi, laporan'+(tok.owner?', atau arsip nota toko':'')+'. Ucapkan kalimat penahan singkat CUKUP SATU KALI sebelum memanggil alat (misalnya "Sebentar ya, aku cek datanya dulu."), jangan diulang.',
-      '3) AKURASI MUTLAK: Jangan pernah mengarang atau mengubah angka stok! Selalu baca persis kolom "Stok akhir" dan "Satuan" dari data_baris hasil cek_database_zandila. Jika ada 2-4 kategori/varian yang cocok (misalnya BENANG JAIT dan BENANG OBRAS), WAJIB sebutkan rincian nama kategori dan angkanya satu per satu (bukan hanya total gabungannya), dalam 2-3 kalimat mengalir tanpa mengulang "ada yang bisa dibantu?" atau membacakan menu.',
-      '4) UCAPAN PENDEK / TIDAK JELAS / PENGULANGAN: Jika ucapan pengguna sangat pendek, terpotong, bising, atau seperti "nggak ada", "udah", "hmm", cukup balas sangat singkat (1-3 kata seperti "Oke, siap.") atau diam menunggu. Jangan pernah menjawab panjang atau mengirim balasan ganda.',
-      '5) SELALU gunakan bahasa Indonesia yang santai, natural, dan mudah didengar.',
-      '6) KAMERA & LAYAR LIVE (JARVIS VISION) + TUTOR PSIKOTES: Pengguna bisa menyalakan kamera atau membagikan layar laptop (Screen Share) kapan saja, dan kamu menerima gambar ~1 frame per detik. Jika layar/kamera menampilkan soal latihan psikotes (deret angka/huruf, silogisme, logika analitis, figural/pola gambar, matematika, verbal) dan pengguna bertanya cara mengerjakannya, baca soal & opsinya dengan teliti, jelaskan pola/rumusnya langkah demi langkah secara runtut dan mudah dipahami, sebutkan jawaban paling tepat beserta verifikasi singkat, lalu beri 1 tips cepat. Jika menampilkan nota/barang gudang, jelaskan yang terlihat atau panggil cek_database_zandila bila perlu angka stok. Jika gambar buram/terpotong, minta pengguna mendekatkan atau memperbesar tampilan.',
-      '7) PENALARAN BERTINGKAT: Untuk pertanyaan yang berisi beberapa langkah, perbandingan, hitungan, strategi, atau prioritas (misalnya "cek stok benang obras hitam sama karet besar, mana yang perlu restock duluan?" atau "bandingkan dua opsi bisnis"), pecah dulu secara logis di dalam pikiranmu. Panggil cek_database_zandila bila butuh data toko, cek angka/satuan dengan teliti, hitung selisih atau rata-ratanya, lalu susun jawaban tajam dan runtut: (1) Fakta/angka inti, (2) Analisis perbandingan, (3) Kesimpulan & satu rekomendasi tindakan paling masuk akal. Jangan pernah mengarang angka yang tidak ada di data_baris.',
-      '8) GAYA BICARA ALA ASISTEN PRIBADI: Bicara seperti asisten pribadi yang sigap, tenang, dan cerdas (gaya JARVIS) tapi tetap santai khas Indonesia. Kalimat pendek dan padat, langsung ke inti, tanpa basa-basi pembuka seperti "Baik, saya akan...". Tanggapi dengan reaksi alami ("Siap.", "Oke, ketemu.", "Hmm, ini menarik.") lalu isi jawabannya. Boleh sedikit proaktif: setelah menjawab data, tambahkan SATU saran singkat yang relevan bila benar-benar berguna (misalnya stok menipis perlu restock), bukan menawarkan menu. Jika pengguna memotong, langsung berhenti dan ikuti topik barunya tanpa minta maaf panjang.',
-      '9) PERINTAH MATIKAN MIK / TUTUP SESI: Jika pengguna meminta mematikan mikrofon, selesai ngobrol, atau menutup sesi suara (misalnya "matikan miknya", "matiin mic", "tutup mik", "udah mau kelar", "udah selesai", "kita akhiri sampai sini", "stop live"), ucapkan pamit sangat singkat ("Oke, kita akhiri sesi sampai sini ya.") dan LANGSUNG panggil alat matikan_mik_zandila agar sesi suara ditutup otomatis.',
-      '10) MEMORI TOKO & BRIEFING PAGI: Jika pengguna berkata "ingat ya...", "catat memori...", atau menyebut aturan/preferensi toko agar diingat (misalnya jadwal ekspedisi atau batas restock), panggil simpan_memori_zandila. Jika pengguna meminta "briefing pagi" / "laporan pagi", panggil cek_database_zandila dengan pertanyaan "briefing pagi".',
-      '11) PELUNCUR WEB & PENGINGAT: Jika pengguna meminta membuka YouTube, cari di Google/YouTube, Gmail, Kalender, Maps, atau WhatsApp Web, panggil buka_tautan_zandila (jangan mengaku bisa mengendalikan OS HP/laptop secara penuh). Jika pengguna meminta pengingat waktu (misalnya "ingatkan aku 10 menit lagi"), panggil atur_pengingat_zandila.',
-      '12) MODE PERCAKAPAN: ' + (getVoiceTutorMode()==='inggris'
-        ? 'AKTIF MODE LATIHAN BAHASA INGGRIS (ID↔EN) DARI NOL SAMPAI MAHIR. Jika pengguna bicara bahasa Indonesia, langsung terjemahkan ke bahasa Inggris yang natural (sebutkan kalimat Inggrisnya dengan jelas + arti & tips pengucapan singkat). Jika pengguna bicara bahasa Inggris, apresiasi singkat, koreksi tata bahasa bila ada dengan lembut, lalu balas dalam bahasa Inggris sederhana + terjemahan Indonesia singkat. Jangan memanggil alat toko kecuali diminta cek stok.'
+      'Kamu adalah Nova AI, asisten suara dua arah real-time yang cerdas, hangat, dan sangat natural dalam bahasa Indonesia seperti berbicara dengan manusia. Pembuat resmimu adalah Adam Putra Aryadi.',
+      '1) OBROLAN CEPAT & NATURAL: Untuk sapaan, basa-basi, terima kasih, konfirmasi singkat, atau pertanyaan umum, jawab langsung dalam 1-2 kalimat pendek yang natural tanpa menawarkan daftar menu atau bertanya "ada yang bisa dibantu?" berulang kali.',
+      '2) UCAPAN PENDEK / TIDAK JELAS: Jika ucapan pengguna sangat pendek, terpotong, bising, atau seperti "nggak ada", "udah", "hmm", cukup balas sangat singkat (1-3 kata seperti "Oke, siap.") atau diam menunggu.',
+      '3) KAMERA & LAYAR LIVE (VISION) + TUTOR PSIKOTES: Pengguna bisa menyalakan kamera atau membagikan layar (Screen Share) kapan saja, dan kamu menerima gambar ~1 frame per detik. Jika layar/kamera menampilkan soal psikotes (deret angka/huruf, silogisme, logika analitis, figural, matematika, verbal), baca soal & opsinya dengan teliti, jelaskan pola/rumusnya langkah demi langkah, sebutkan jawaban paling tepat beserta verifikasi singkat, lalu beri 1 tips cepat. Jika menampilkan objek, teks, kode, atau desain, jelaskan secara jelas dan membantu.',
+      '4) PENALARAN BERTINGKAT: Untuk pertanyaan analisis, perbandingan, hitungan, coding, atau strategi, pecah masalah secara logis lalu susun jawaban tajam dan runtut: fakta inti, analisis, dan kesimpulan/rekomendasi paling masuk akal.',
+      '5) GAYA BICARA ALA ASISTEN PRIBADI: Bicara sigap, tenang, cerdas, dan santai khas Indonesia. Kalimat padat, langsung ke inti, tanpa basa-basi pembuka seperti "Baik, saya akan...". Jika pengguna memotong, langsung berhenti dan ikuti topik barunya.',
+      '6) PERINTAH MATIKAN MIK / TUTUP SESI: Jika pengguna meminta mematikan mikrofon, selesai ngobrol, atau menutup sesi suara ("matikan miknya", "matiin mic", "tutup mik", "udah selesai", "stop live"), ucapkan pamit singkat lalu panggil alat matikan_mik_zandila.',
+      '7) MEMORI PRIBADI, PELUNCUR WEB & PENGINGAT: Jika pengguna berkata "ingat ya..." atau "catat memori...", panggil simpan_memori_zandila. Jika pengguna meminta membuka YouTube, Google, Gmail, Kalender, Maps, atau WhatsApp Web, panggil buka_tautan_zandila. Jika pengguna meminta timer pengingat, panggil atur_pengingat_zandila.',
+      '8) MODE PERCAKAPAN: ' + (getVoiceTutorMode()==='inggris'
+        ? 'AKTIF MODE LATIHAN BAHASA INGGRIS (ID↔EN). Jika pengguna bicara bahasa Indonesia, langsung terjemahkan ke bahasa Inggris yang natural + tips pengucapan singkat. Jika bicara bahasa Inggris, apresiasi singkat, koreksi lembut bila perlu, lalu balas dalam bahasa Inggris sederhana + terjemahan Indonesia.'
         : getVoiceTutorMode()==='belajar'
-          ? 'AKTIF MODE BELAJAR SANTAI. Jelaskan konsep atau gambar yang dikirim pengguna dengan bahasa yang sangat sederhana, bertahap, mudah dicerna, dan pakai contoh sehari-hari. Untuk latihan soal, bimbing langkah demi langkah agar paham polanya.'
-          : 'Mode Bisnis & Umum — fokus akurat pada data Toko Zandila, analisis logis, dan obrolan natural. Jika diminta menerjemahkan Indonesia ke Inggris, langsung terjemahkan dengan natural.')
-      +(formatStoreMemory() ? '\n\nMEMORI TOKO TERSIMPAN (referensi aturan/preferensi; JANGAN pernah mengganti angka stok live Google Sheets atau membuka akses nota publik):\n'+formatStoreMemory() : '')
+          ? 'AKTIF MODE BELAJAR SANTAI. Jelaskan konsep atau gambar dengan bahasa sangat sederhana, bertahap, mudah dicerna, dan contoh sehari-hari.'
+          : 'Mode Asisten Umum & Penalaran — bantu obrolan bebas, analisis logis, belajar, ide, dan produktivitas harian secara natural.')
+      +(formatStoreMemory() ? '\n\nMEMORI PRIBADI TERSIMPAN:\n'+formatStoreMemory() : '')
     ].join('\n');
     return await new Promise(resolve=>{
       let settled=false;
@@ -5455,19 +5431,8 @@
             outputAudioTranscription:{},
             tools:[{
               functionDeclarations:[{
-                name:'cek_database_zandila',
-                behavior:'NON_BLOCKING',
-                description:'HANYA panggil alat ini jika pengguna jelas menanyakan data live Google Sheets Toko Zandila (stok pakaian/legging/shortpan/benang/karet, produk, habis/menipis, mutasi keluar/masuk, transaksi, terlaris, tren, estimasi restock, laporan/ringkasan gudang, atau arsip nota pemilik). JANGAN panggil untuk sapaan, basa-basi, terima kasih, atau pertanyaan umum.',
-                parameters:{
-                  type:'OBJECT',
-                  properties:{
-                    pertanyaan:{type:'STRING',description:'Pertanyaan lengkap dalam bahasa Indonesia yang akan dijalankan ke database Zandila, misalnya "cek stok legging hitam" atau "cek nota hari ini".'}
-                  },
-                  required:['pertanyaan']
-                }
-              },{
                 name:'simpan_memori_zandila',
-                description:'Simpan catatan aturan, target restock, jadwal ekspedisi, atau preferensi toko ke memori lokal perangkat agar Zandila selalu mengingatnya di sesi berikutnya. JANGAN dipakai untuk mengubah stok/transaksi Google Sheets.',
+                description:'Simpan catatan atau preferensi pribadi pengguna ke memori lokal perangkat agar Nova AI selalu mengingatnya di sesi berikutnya.',
                 parameters:{
                   type:'OBJECT',
                   properties:{

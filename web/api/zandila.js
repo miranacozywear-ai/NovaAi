@@ -1,7 +1,7 @@
 'use strict';
 
+// Nova AI — 100% Pure Standalone Gemini AI Backend (Zero Database / Zero Google Sheets)
 const crypto = require('crypto');
-const { getServiceAccountConfig, readCatalog, appendFeedbackRow, readFeedbackRows } = require('../lib/sheets');
 const {
   TTS_VOICES,
   DEFAULT_MODELS,
@@ -9,59 +9,35 @@ const {
   getApiKey,
   mintLiveToken,
   synthesizeTts,
-  generateText
+  generateText,
+  generateMultimodal
 } = require('../lib/gemini');
-const {
-  classifyVoiceFast,
-  buildDashboard,
-  queryInventoryDirect
-} = require('../lib/query');
-const {
-  analyzeAttachmentNative,
-  buatDraftOperatorNative,
-  draftAdminNative,
-  tinjauOperatorNative,
-  simpanOperatorNative,
-  inspectSchemaNative,
-  diagnoseZandilaNative
-} = require('../lib/operator');
 
 const MAX_BODY_BYTES = 9 * 1024 * 1024;
-const GAS_URL_RE = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/i;
-const WRITE_INTENT_RE = /\b(?:catat|input|masukkan|masukin|tambah(?:kan)?\s+stok|kurang(?:i)?\s+stok|buat(?:kan)?\s+nota|edit\s+stok|ubah\s+stok|koreksi\s+stok|simpan\s+(?:nota|transaksi|stok))\b/i;
-
-const WRITE_OR_ADMIN_FNS = new Set([
-  'draftAdminV14',
-  'buatDraftOperatorV8',
-  'tinjauOperatorV8',
-  'simpanOperatorV8',
-  'diagnoseZandilaV15',
-  'inspectSchemaV19',
-  'bacaFeedbackV36'
-]);
-
 const ALLOWED_FNS = new Set([
   'pingWebZandila',
   'statusZandilaV36',
-  'statusOperatorV8',
-  'dashboardZandila',
   'tanyaZandila',
   'suaraZandilaV36',
   'tokenSuaraLiveV36',
-  'laporFeedbackV36',
-  ...WRITE_OR_ADMIN_FNS
+  'laporFeedbackV36'
 ]);
 
-function sha256Buf(str) {
-  return crypto.createHash('sha256').update(String(str || ''), 'utf8').digest();
-}
+const PSIKOTES_RE = /\b(?:psikotes|psikotest|deret\s+angka|deret\s+huruf|deret|silogisme|analogi|sinonim|antonim|figural|spasial|tiu|tpa|cpns|bumn|snbt|utbk|latihan\s+soal|kerjakan\s+soal|pecahkan\s+soal|jawab\s+soal|soal\s+logika|soal\s+matematika|soal\s+hitung|hitung(?:lah|kan)?|berapakah\s+angka|angka\s+selanjutnya|pola\s+bilangan|peluang|persamaan|akar\s+kuadrat|logaritma|premis|kesimpulan|pilihan\s+ganda)\b/i;
+const COMPLEX_RE = /\b(?:banding(?:kan)?|perbandingan|lebih\s+baik|prioritas|strategi|analisis|analisa|hitung(?:kan)?|selisih|kenapa|mengapa|bagaimana|solusi|rekomendasi|saran|mana\s+yang|duluan|prediksi|rencana|evaluasi|kesimpulan|kode|coding|program|arsitektur|debug|refactor|jelaskan|bedah)\b/i;
+const BINARY_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'application/pdf']);
+const TEXT_MIMES = new Set(['text/plain', 'text/csv', 'text/markdown', 'application/json', 'text/html', 'application/xml', 'text/xml']);
 
-function tokensMatch(a, b) {
-  return crypto.timingSafeEqual(sha256Buf('zweb:' + a), sha256Buf('zweb:' + b));
-}
-
-function isValidGasUrl(u) {
-  return GAS_URL_RE.test(String(u || '').trim());
+function isCreatorQuestion(q) {
+  const s = String(q || '').trim().toLowerCase().replace(/[!?.,]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return false;
+  if (/\b(?:adam putra aryadi|adam aryadi)\b/.test(s) && /\b(?:siapa|profil|foto|gambar|kenal|developer|pembuat|creator|tentang)\b/.test(s)) return true;
+  if (/\b(?:penciptamu|pembuatmu|membuatmu|menciptakanmu|mengembangkanmu|developermu|kreatormu)\b/.test(s)) return true;
+  const target = /\b(?:nova|copilot|chatbot|ai|sistem|aplikasi|asisten|kamu|anda|lu|lo|ente|you|your|this)\b|\b(?:sistemmu|aimu|aplikasimu|chatbotmu)\b/.test(s);
+  const creator = /\b(?:siapa|who|profil|foto|gambar|tunjuk\w*|lihat\w*|kenal\w*|tentang|about|nama)\b/.test(s) && /\b(?:buat\w*|membuat\w*|dibuat\w*|bikin\w*|cipta\w*|menciptakan\w*|mengembangkan\w*|dikembangkan\w*|pencipta\w*|pembuat\w*|kembang\w*|pengembang\w*|merancang|rancang\w*|creator|developer\w*|programmer|founder|created|made|built|developed)\b/.test(s);
+  if (target && creator) return true;
+  if (/^(?:siapa(?: sih)? (?:yang )?(?:buat|bikin|ciptain|membuat)|siapa (?:pembuat|pencipta|developer|creator)(?:nya)?|(?:foto|profil|gambar) (?:pembuat|pencipta|developer|creator)(?:nya)?)(?: ya)?$/.test(s)) return true;
+  return false;
 }
 
 async function readJsonBody(req) {
@@ -71,11 +47,7 @@ async function readJsonBody(req) {
     if (!raw || Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) {
       throw Object.assign(new Error('Permintaan web tidak valid atau terlalu besar.'), { statusCode: 400 });
     }
-    try {
-      return JSON.parse(raw);
-    } catch (e) {
-      throw Object.assign(new Error('Format JSON permintaan tidak valid.'), { statusCode: 400 });
-    }
+    return JSON.parse(raw);
   }
   const chunks = [];
   let total = 0;
@@ -89,56 +61,147 @@ async function readJsonBody(req) {
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) throw Object.assign(new Error('Isi permintaan kosong.'), { statusCode: 400 });
-  try {
-    return JSON.parse(raw);
-  } catch (e) {
-    throw Object.assign(new Error('Format JSON permintaan tidak valid.'), { statusCode: 400 });
-  }
+  return JSON.parse(raw);
 }
 
-async function proxyToGas(payload, env = process.env, fetchImpl = fetch) {
-  const gasUrl = String(env.GAS_WEBAPP_URL || '').trim();
-  if (!isValidGasUrl(gasUrl)) {
-    throw new Error('Google Service Account belum diatur di Vercel dan GAS_WEBAPP_URL cadangan tidak tersedia.');
+function buildAttachmentParts(attachment) {
+  const files = Array.isArray(attachment?.files)
+    ? attachment.files
+    : (attachment && typeof attachment === 'object' ? [attachment] : []);
+  if (!files.length || files.length > 5) throw new Error('Maksimal 5 file lampiran.');
+  const parts = [];
+  let totalSize = 0;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (!f || typeof f !== 'object') continue;
+    totalSize += (typeof f.data === 'string' ? f.data.length : 0) + 3 * (typeof f.text === 'string' ? f.text.length : 0);
+    if (totalSize > 8000000) throw new Error('Gabungan ukuran lampiran melebihi 8 MB.');
+    const name = String(f.name || ('file_' + (i + 1))).slice(0, 120);
+    const mime = String(f.mime || f.mimeType || f.type || '').trim().toLowerCase();
+    parts.push({ text: 'FILE ' + (i + 1) + ': ' + name });
+    if (TEXT_MIMES.has(mime) && typeof f.text === 'string') {
+      parts.push({ text: f.text.slice(0, 120000) });
+    } else if (BINARY_MIMES.has(mime) && typeof f.data === 'string' && f.data.trim()) {
+      const cleanB64 = f.data.replace(/^data:[^;]+;base64,/i, '').trim();
+      parts.push({ inlineData: { mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime, data: cleanB64 } });
+    } else if (typeof f.text === 'string' && f.text.trim()) {
+      parts.push({ text: f.text.slice(0, 120000) });
+    } else {
+      throw new Error('Jenis file "' + name + '" (' + (mime || 'tidak dikenal') + ') belum didukung.');
+    }
   }
-  const resp = await fetchImpl(gasUrl, {
-    method: 'POST',
-    redirect: 'follow',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({
-      fn: payload.fn,
-      args: Array.isArray(payload.args) ? payload.args : [],
-      token: typeof payload.token === 'string' ? payload.token : '',
-      clientId: typeof payload.clientId === 'string' ? payload.clientId : ''
-    })
-  });
-  const text = await resp.text();
-  let parsed = null;
-  try {
-    parsed = JSON.parse(text);
-  } catch (e) {
-    throw new Error('Server Apps Script cadangan mengembalikan respons tidak valid (HTTP ' + resp.status + ').');
-  }
-  if (!parsed || parsed.ok !== true) {
-    const err = new Error(parsed?.error || ('Server Apps Script cadangan gagal (HTTP ' + resp.status + ').'));
-    if (parsed?.authError) err.authError = true;
-    throw err;
-  }
-  return parsed.data;
+  return parts;
 }
 
-function getCapabilities(env = process.env) {
-  const expectedToken = String(env.ZANDILA_WEB_TOKEN || '').trim();
-  const geminiDirect = Boolean(getApiKey(env));
-  const sheetsDirect = getServiceAccountConfig(env).configured;
-  const gasFallback = isValidGasUrl(env.GAS_WEBAPP_URL);
+async function handlePureChat(reqObj, env, fetchImpl) {
+  const t0 = Date.now();
+  const q = String(reqObj.question || '').trim();
+  const voiceMode = reqObj.voiceMode === true;
+  const baseMeta = {
+    requestId: reqObj.requestId || '',
+    conversationId: reqObj.conversationId || '',
+    revision: Number.isSafeInteger(reqObj.revision) ? reqObj.revision : 0
+  };
+
+  if (isCreatorQuestion(q)) {
+    const msg = 'Nova AI dikembangkan oleh Adam Putra Aryadi.';
+    return {
+      ...baseMeta,
+      general: true,
+      title: 'Dibuat oleh Adam Putra Aryadi',
+      summary: msg,
+      narrative: msg,
+      headers: [],
+      rows: [],
+      totalRows: 0,
+      creator: { name: 'Adam Putra Aryadi', role: 'Creator of Nova AI' },
+      routeMode: 'Nova AI · profil resmi',
+      source: 'Profil Pembuat Nova AI'
+    };
+  }
+
+  if (!getApiKey(env)) {
+    throw new Error('GEMINI_API_KEY belum diatur di Vercel Environment Variables.');
+  }
+
+  const memNote = typeof reqObj.storeMemory === 'string' ? reqObj.storeMemory.trim().slice(0, 800) : '';
+  const histRaw = Array.isArray(reqObj.recentHistory) ? reqObj.recentHistory.slice(-6) : [];
+  const histLines = histRaw
+    .filter(h => h && typeof h.text === 'string' && h.text.trim())
+    .map(h => (h.role === 'user' ? 'Pengguna: ' : 'Nova AI: ') + h.text.replace(/\s+/g, ' ').trim().slice(0, 280));
+
+  // Image / PDF / File Vision Analysis
+  if (reqObj.attachment) {
+    const attParts = buildAttachmentParts(reqObj.attachment);
+    const promptText = [
+      memNote ? ('Catatan preferensi pengguna:\n' + memNote) : '',
+      histLines.length ? ('Konteks singkat percakapan terakhir:\n' + histLines.join('\n')) : '',
+      'Permintaan pengguna: ' + (q || 'Analisis dan jelaskan isi lampiran ini secara jelas dan terstruktur.')
+    ].filter(Boolean).join('\n\n');
+    const g = await generateMultimodal({
+      system: 'Kamu adalah Nova AI, asisten AI multimodal cerdas dalam bahasa Indonesia. Analisis gambar, dokumen, soal, kode, atau file yang dilampirkan secara akurat, terstruktur, dan langsung ke inti. Jika gambar menampilkan soal psikotes/matematika/logika, bedah langkah demi langkah lalu berikan jawaban akhir yang tepat.',
+      parts: [...attParts, { text: promptText }],
+      modelId: reqObj.modelId,
+      thinking: reqObj.thinking || 'medium',
+      maxOutputTokens: 2500
+    }, env, fetchImpl);
+    return {
+      ...baseMeta,
+      general: true,
+      attachmentAnswer: true,
+      title: 'Analisis Lampiran · Nova AI',
+      summary: g.text,
+      narrative: g.text,
+      headers: [],
+      rows: [],
+      totalRows: 0,
+      routeMode: 'Nova AI · ' + g.model + ' (' + (Date.now() - t0) + ' ms)',
+      source: 'Vision & Dokumen · Nova AI',
+      explain: { models: g.attempts, ms: Date.now() - t0, engine: 'nova-ai' }
+    };
+  }
+
+  // Pure AI Text Chat / Psikotes Tutor / Deep Reasoning
+  const isPsikotes = PSIKOTES_RE.test(q);
+  const complex = isPsikotes || COMPLEX_RE.test(q);
+  // Keep systemInstruction 100% static so Gemini implicit KV prefix cache hits consistently.
+  const sysPrompt = isPsikotes
+    ? 'Kamu adalah Nova AI, tutor ahli psikotes, TPA/TIU, logika analitis, deret angka/huruf, silogisme, verbal, dan matematika dalam bahasa Indonesia. ' +
+      'ATURAN WAJIB: (1) Bedah pola/rumus/premis soal secara langkah demi langkah dan verifikasi ulang semua hitunganmu sebelum menyimpulkan. ' +
+      '(2) Tulis jawaban akhir yang paling tepat secara tegas. ' +
+      '(3) Jelaskan singkat mengapa jawaban itu benar (dan kenapa opsi pengecoh salah bila ada pilihan ganda). ' +
+      '(4) Tutup dengan 1 tips cepat agar pengguna bisa mengerjakan soal serupa sendiri saat latihan.'
+    : 'Kamu adalah Nova AI, asisten AI pribadi yang cerdas, modern, dan memiliki penalaran logis tajam dalam bahasa Indonesia. ' +
+      (voiceMode
+        ? (complex ? 'Pecah masalah langkah demi langkah secara ringkas, beri alasan logis yang konkret dan saran paling tepat dalam 3-4 kalimat padat.' : 'Jawab langsung dalam 1-2 kalimat singkat yang natural tanpa menawarkan daftar menu.')
+        : 'Pahami maksud pertanyaan dan konteks percakapan sebelumnya dengan tajam. Bantu pengguna untuk diskusi, analisis, penulisan, coding, ide, belajar, maupun pemecahan masalah secara jelas, terstruktur, dan langsung ke inti.');
+
+  const userPrompt = [
+    memNote ? ('Catatan preferensi pengguna:\n' + memNote) : '',
+    histLines.length ? ('Konteks singkat percakapan terakhir:\n' + histLines.join('\n')) : '',
+    (histLines.length || memNote) ? ('Pertanyaan terbaru:\n' + (q || 'Halo')) : (q || 'Halo')
+  ].filter(Boolean).join('\n\n');
+
+  const g = await generateText({
+    system: sysPrompt,
+    prompt: userPrompt,
+    modelId: reqObj.modelId,
+    thinking: isPsikotes ? 'high' : (complex ? (reqObj.thinking || 'medium') : (reqObj.thinking || 'low')),
+    maxOutputTokens: isPsikotes ? 2500 : (complex ? 2048 : 1024)
+  }, env, fetchImpl);
+
   return {
-    expectedToken,
-    hasTokenConfigured: expectedToken.length >= 12,
-    geminiDirect,
-    sheetsDirect,
-    nativeMode: geminiDirect && sheetsDirect,
-    gasFallback
+    ...baseMeta,
+    general: true,
+    title: isPsikotes ? 'Pembahasan Soal · Nova AI' : 'Nova AI',
+    summary: g.text,
+    narrative: g.text,
+    headers: [],
+    rows: [],
+    totalRows: 0,
+    routeMode: 'Nova AI · ' + g.model + ' (' + (Date.now() - t0) + ' ms)',
+    source: isPsikotes ? 'Tutor Psikotes & Penalaran · Nova AI' : 'Nova AI · Gemini',
+    explain: { models: g.attempts, ms: Date.now() - t0, engine: 'nova-ai' }
   };
 }
 
@@ -148,70 +211,44 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
   }
   const fn = String(body.fn || '').trim();
   const args = Array.isArray(body.args) ? body.args : [];
-  const token = typeof body.token === 'string' ? body.token.trim() : '';
-  const rawCid = typeof body.clientId === 'string' ? body.clientId.trim() : '';
-  const clientId = /^[A-Za-z0-9_-]{8,64}$/.test(rawCid) ? rawCid : crypto.randomUUID().replace(/-/g, '');
-
   if (!ALLOWED_FNS.has(fn)) {
-    return { ok: false, error: 'Endpoint web tidak dikenali.' };
+    return { ok: false, error: 'Endpoint tidak dikenali.' };
   }
 
-  const cap = getCapabilities(env);
-  const standaloneAiOnly = cap.geminiDirect && !cap.sheetsDirect && !cap.gasFallback && !cap.hasTokenConfigured;
-  let isOwner = false;
-  if (token && !standaloneAiOnly) {
-    if (!cap.hasTokenConfigured) {
-      return {
-        ok: false,
-        authError: true,
-        error: 'ZANDILA_WEB_TOKEN belum diatur di Vercel Environment Variables. Tambahkan token pemilik (minimal 12 karakter) di pengaturan Vercel lalu redeploy.'
-      };
-    }
-    if (!tokensMatch(token, cap.expectedToken)) {
-      return {
-        ok: false,
-        authError: true,
-        error: 'Token pemilik tidak cocok. Periksa kembali ZANDILA_WEB_TOKEN di Vercel Environment Variables.'
-      };
-    }
-    isOwner = true;
-  }
-
+  const geminiDirect = Boolean(getApiKey(env));
   try {
     let data;
     switch (fn) {
-      case 'pingWebZandila': {
+      case 'pingWebZandila':
         data = {
           ok: true,
           version: 36,
-          engine: 'vercel-api',
-          nativeMode: cap.nativeMode,
-          owner: isOwner,
-          hasTokenConfigured: cap.hasTokenConfigured,
-          geminiDirect: cap.geminiDirect,
-          sheetsDirect: cap.sheetsDirect,
-          gasFallback: cap.gasFallback
+          engine: 'nova-ai',
+          standaloneAI: true,
+          nativeMode: geminiDirect,
+          owner: false,
+          geminiDirect,
+          sheetsDirect: false,
+          gasFallback: false
         };
         break;
-      }
 
-      case 'statusZandilaV36':
-      case 'statusOperatorV8': {
+      case 'statusZandilaV36': {
         const chatModel = cleanModelId(env.GEMINI_CHAT_MODEL || env.GEMINI_MODEL || DEFAULT_MODELS[0].id);
         const deepModel = cleanModelId(env.GEMINI_DEEP_MODEL || DEFAULT_MODELS[1].id);
-        const operatorEnabled = isOwner && (cap.sheetsDirect || cap.gasFallback);
         data = {
           version: 36,
-          engine: 'vercel-api',
-          nativeMode: cap.nativeMode,
+          engine: 'nova-ai',
+          standaloneAI: true,
+          nativeMode: geminiDirect,
           session: crypto.randomUUID(),
-          owner: isOwner,
-          operatorEnabled,
-          allowed: operatorEnabled,
-          ready: operatorEnabled,
-          geminiDirect: cap.geminiDirect,
-          sheetsDirect: cap.sheetsDirect,
-          gasFallback: cap.gasFallback,
+          owner: false,
+          operatorEnabled: false,
+          allowed: false,
+          ready: geminiDirect,
+          geminiDirect,
+          sheetsDirect: false,
+          gasFallback: false,
           models: DEFAULT_MODELS,
           defaultModel: chatModel,
           chatModel,
@@ -222,256 +259,34 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
         break;
       }
 
-      case 'tokenSuaraLiveV36': {
-        if (cap.geminiDirect) {
-          data = await mintLiveToken({ voice: args[0]?.voice, owner: isOwner }, env, fetchImpl);
-        } else if (cap.gasFallback) {
-          data = await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        } else {
-          throw new Error('GEMINI_API_KEY belum diatur di Vercel Environment Variables untuk mengaktifkan mode suara live.');
-        }
+      case 'tokenSuaraLiveV36':
+        data = await mintLiveToken({ voice: args[0]?.voice, owner: false }, env, fetchImpl);
         break;
-      }
 
-      case 'suaraZandilaV36': {
-        if (cap.geminiDirect) {
-          data = await synthesizeTts(args[0] || {}, env, fetchImpl);
-        } else if (cap.gasFallback) {
-          data = await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        } else {
-          throw new Error('GEMINI_API_KEY belum diatur di Vercel Environment Variables untuk suara AI.');
-        }
+      case 'suaraZandilaV36':
+        data = await synthesizeTts(args[0] || {}, env, fetchImpl);
         break;
-      }
 
       case 'laporFeedbackV36': {
         const fb = (args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) ? args[0] : {};
         const message = String(fb.message || '').trim().slice(0, 1200);
         if (!message) throw new Error('Isi laporan atau saran masih kosong.');
-        const entry = {
-          id: 'FB-' + Date.now().toString(36).toUpperCase(),
-          category: String(fb.category || 'Bug / Error').trim().slice(0, 40),
-          message,
-          context: String(fb.context || '').trim().slice(0, 500),
-          device: String(fb.device || '').trim().slice(0, 120)
-        };
-        if (cap.sheetsDirect) {
-          const saved = await appendFeedbackRow(entry, env, fetchImpl);
-          data = { ok: true, id: entry.id, ...saved };
-        } else {
-          data = { ok: true, id: entry.id, savedToSheet: false, localOnly: true };
-        }
-        break;
-      }
-
-      case 'dashboardZandila': {
-        if (cap.sheetsDirect) {
-          const catalog = await readCatalog(env, fetchImpl);
-          data = buildDashboard(catalog);
-        } else if (cap.gasFallback) {
-          data = await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        } else {
-          throw new Error('Google Service Account (GOOGLE_SERVICE_ACCOUNT_JSON) dan ZANDILA_SPREADSHEET_ID belum diatur di Vercel.');
-        }
+        data = { ok: true, id: 'FB-' + Date.now().toString(36).toUpperCase(), savedToSheet: false, localOnly: true };
         break;
       }
 
       case 'tanyaZandila': {
         const reqObj = (args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) ? args[0] : {};
-        const qStr = String(reqObj.question || '').trim();
-        const isAttachmentFlow = Boolean(reqObj.attachment || reqObj.ref353 || reqObj.explicit === 'document');
-        const isReadNota = /\b(?:rekap|riwayat|cek|lihat|tampilkan)\s+nota\b/i.test(qStr);
-        const isWriteIntent = WRITE_INTENT_RE.test(qStr) && !isReadNota;
-
-        if (isAttachmentFlow) {
-          if (cap.geminiDirect) {
-            data = await analyzeAttachmentNative(reqObj, isOwner, env, fetchImpl);
-          } else if (cap.gasFallback) {
-            data = await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-          } else {
-            throw new Error('GEMINI_API_KEY belum diatur di Vercel Environment Variables untuk analisis lampiran.');
-          }
-          break;
-        }
-
-        if (isWriteIntent) {
-          if (!isOwner) {
-            return {
-              ok: true,
-              data: {
-                requestId: reqObj.requestId || '',
-                conversationId: reqObj.conversationId || '',
-                revision: Number.isSafeInteger(reqObj.revision) ? reqObj.revision : 0,
-                title: 'Akses terbatas',
-                summary: 'Pencatatan atau perubahan stok hanya dapat dilakukan oleh akun pemilik terverifikasi melalui pratinjau dan konfirmasi.',
-                headers: [],
-                rows: [],
-                totalRows: 0,
-                noContext: true,
-                routeMode: 'Vercel API · kontrol akses'
-              }
-            };
-          }
-          if (cap.sheetsDirect) {
-            return {
-              ok: true,
-              data: {
-                requestId: reqObj.requestId || '',
-                conversationId: reqObj.conversationId || '',
-                revision: Number.isSafeInteger(reqObj.revision) ? reqObj.revision : 0,
-                title: 'Gunakan alur Draf Transaksi',
-                summary: 'Untuk keamanan pencatatan Google Sheets, kirim lewat format INPUT V8 atau tombol draf transaksi agar melewati tahap pratinjau dan konfirmasi pemilik terlebih dahulu.',
-                headers: [],
-                rows: [],
-                totalRows: 0,
-                general: true,
-                routeMode: 'Vercel API · pengaman tulis'
-              }
-            };
-          }
-          if (cap.gasFallback) {
-            data = await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-            break;
-          }
-          throw new Error('Google Service Account belum diatur di Vercel.');
-        }
-
-        if (reqObj.work353 === true && cap.geminiDirect) {
-          const t0 = Date.now();
-          const g = await generateText({
-            system: 'Kamu adalah asisten kerja Zandila AI. Jawab dalam bahasa Indonesia secara konkret untuk analisis, penulisan, perencanaan, dan ide. Jangan mengaku mengubah data Google Sheets dan jangan mengarang stok atau harga.',
-            prompt: qStr || 'Halo',
-            modelId: reqObj.modelId,
-            thinking: reqObj.thinking || 'medium',
-            maxOutputTokens: 2048
-          }, env, fetchImpl);
-          data = {
-            requestId: reqObj.requestId || '',
-            conversationId: reqObj.conversationId || '',
-            revision: Number.isSafeInteger(reqObj.revision) ? reqObj.revision : 0,
-            general: true,
-            mode353: 'work',
-            title: 'Bantu kerja',
-            summary: g.text,
-            narrative: g.text,
-            headers: [],
-            rows: [],
-            totalRows: 0,
-            source: 'Pesan di percakapan kerja',
-            routeMode: 'Vercel API · ' + g.model + ' (' + (Date.now() - t0) + ' ms)',
-            explain: { models: g.attempts, ms: Date.now() - t0, engine: 'vercel-api' }
-          };
-          break;
-        }
-
-        if (cap.sheetsDirect) {
-          data = await queryInventoryDirect(reqObj, isOwner, env, fetchImpl);
-        } else if (cap.geminiDirect) {
-          // Pure AI Assistant mode (works cleanly even when Google Sheets database is removed!)
-          const t0 = Date.now();
-          const memTxt = typeof reqObj.storeMemory === 'string' ? reqObj.storeMemory.trim().slice(0, 800) : '';
-          const histRaw = Array.isArray(reqObj.recentHistory) ? reqObj.recentHistory.slice(-6) : [];
-          const histLines = histRaw
-            .filter(h => h && typeof h.text === 'string' && h.text.trim())
-            .map(h => (h.role === 'user' ? 'Pengguna: ' : 'Nova AI: ') + h.text.replace(/\s+/g, ' ').trim().slice(0, 280));
-          const userPrompt = [
-            memTxt ? ('Catatan preferensi pengguna:\n' + memTxt) : '',
-            histLines.length ? ('Konteks singkat percakapan terakhir:\n' + histLines.join('\n')) : '',
-            (histLines.length || memTxt) ? ('Pertanyaan terbaru:\n' + (qStr || 'Halo')) : (qStr || 'Halo')
-          ].filter(Boolean).join('\n\n');
-          const g = await generateText({
-            system: 'Kamu adalah Nova AI, asisten pribadi cerdas dengan penalaran tajam dan terstruktur dalam bahasa Indonesia. Saat ini mode AI mandiri aktif tanpa koneksi database eksternal, jadi jawab pertanyaan umum, analisis, penulisan, strategi, latihan soal, dan diskusi secara langsung. Jangan mengarang angka stok toko.',
-            prompt: userPrompt,
-            modelId: reqObj.modelId,
-            thinking: reqObj.thinking || 'medium',
-            maxOutputTokens: 1536
-          }, env, fetchImpl);
-          data = {
-            requestId: reqObj.requestId || '',
-            conversationId: reqObj.conversationId || '',
-            revision: Number.isSafeInteger(reqObj.revision) ? reqObj.revision : 0,
-            general: true,
-            title: 'Nova AI',
-            summary: g.text,
-            narrative: g.text,
-            headers: [],
-            rows: [],
-            totalRows: 0,
-            source: 'Nova AI · Mode Mandiri',
-            routeMode: 'Vercel API · ' + g.model + ' (' + (Date.now() - t0) + ' ms)',
-            explain: { models: g.attempts, ms: Date.now() - t0, engine: 'vercel-api' }
-          };
-        } else if (cap.gasFallback) {
-          data = await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        } else {
-          throw new Error('Google Service Account (GOOGLE_SERVICE_ACCOUNT_JSON) dan ZANDILA_SPREADSHEET_ID belum diatur di Vercel Environment Variables.');
-        }
-        break;
-      }
-
-      case 'buatDraftOperatorV8': {
-        if (!isOwner) return { ok: false, authError: true, error: 'Akses ditolak. Fitur operator hanya untuk pemilik terverifikasi.' };
-        data = cap.sheetsDirect
-          ? await buatDraftOperatorNative(args[0] || {}, env, fetchImpl)
-          : await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        break;
-      }
-
-      case 'draftAdminV14': {
-        if (!isOwner) return { ok: false, authError: true, error: 'Akses ditolak. Fitur admin hanya untuk pemilik terverifikasi.' };
-        data = cap.sheetsDirect
-          ? await draftAdminNative(args[0] || {}, env, fetchImpl)
-          : await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        break;
-      }
-
-      case 'tinjauOperatorV8': {
-        if (!isOwner) return { ok: false, authError: true, error: 'Akses ditolak. Fitur operator hanya untuk pemilik terverifikasi.' };
-        data = cap.sheetsDirect
-          ? await tinjauOperatorNative(args[0] || {}, env, fetchImpl)
-          : await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        break;
-      }
-
-      case 'simpanOperatorV8': {
-        if (!isOwner) return { ok: false, authError: true, error: 'Akses ditolak. Fitur operator hanya untuk pemilik terverifikasi.' };
-        data = cap.sheetsDirect
-          ? await simpanOperatorNative(args[0] || {}, env, fetchImpl)
-          : await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        break;
-      }
-
-      case 'inspectSchemaV19': {
-        if (!isOwner) return { ok: false, authError: true, error: 'Akses ditolak. Pemeriksaan struktur hanya untuk pemilik terverifikasi.' };
-        data = cap.sheetsDirect
-          ? await inspectSchemaNative(env, fetchImpl)
-          : await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        break;
-      }
-
-      case 'diagnoseZandilaV15': {
-        if (!isOwner) return { ok: false, authError: true, error: 'Akses ditolak. Diagnostik hanya untuk pemilik terverifikasi.' };
-        data = cap.sheetsDirect
-          ? await diagnoseZandilaNative(env, fetchImpl)
-          : await proxyToGas({ fn, args, token, clientId }, env, fetchImpl);
-        break;
-      }
-
-      case 'bacaFeedbackV36': {
-        if (!isOwner) return { ok: false, authError: true, error: 'Akses ditolak. Daftar feedback hanya untuk pemilik terverifikasi.' };
-        const fbReq = (args[0] && typeof args[0] === 'object') ? args[0] : {};
-        data = await readFeedbackRows(fbReq.limit || 50, env, fetchImpl);
+        data = await handlePureChat(reqObj, env, fetchImpl);
         break;
       }
 
       default:
-        return { ok: false, error: 'Endpoint web tidak dikenali.' };
+        return { ok: false, error: 'Endpoint tidak dikenali.' };
     }
     return { ok: true, data };
   } catch (err) {
-    const out = { ok: false, error: String(err && err.message || err || 'Terjadi kesalahan pada Vercel API.') };
-    if (err && err.authError) out.authError = true;
-    return out;
+    return { ok: false, error: String(err && err.message || err || 'Terjadi kesalahan pada server Nova AI.') };
   }
 }
 
@@ -483,29 +298,20 @@ async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   const method = String(req.method || 'GET').toUpperCase();
-  if (method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.end();
-    return;
-  }
-
+  if (method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
   if (method === 'GET') {
-    const cap = getCapabilities(process.env);
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({
       ok: true,
-      engine: 'vercel-api',
-      nativeMode: cap.nativeMode,
-      version: 36,
-      geminiDirect: cap.geminiDirect,
-      sheetsDirect: cap.sheetsDirect,
-      gasFallback: cap.gasFallback,
-      hasTokenConfigured: cap.hasTokenConfigured
+      name: 'Nova AI',
+      engine: 'nova-ai',
+      standaloneAI: true,
+      databaseAccess: false,
+      geminiDirect: Boolean(getApiKey(process.env))
     }));
     return;
   }
-
   if (method !== 'POST') {
     res.statusCode = 405;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -530,7 +336,4 @@ async function handler(req, res) {
 }
 
 handler.handleRpc = handleRpc;
-handler.readJsonBody = readJsonBody;
-handler.getCapabilities = getCapabilities;
-
 module.exports = handler;
