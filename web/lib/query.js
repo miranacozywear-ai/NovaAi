@@ -95,6 +95,17 @@ function normalizeText(s) {
     .replace(/\bmoka\b/gi, 'mocca')
     .replace(/\bkrem\b/gi, 'cream')
     .replace(/\bitem\b/gi, 'hitam')
+    .replace(/\bmao\b/gi, 'mau')
+    .replace(/\b(?:skrg|skg)\b/gi, 'sekarang')
+    .replace(/\b(?:smua|smw)\b/gi, 'semua')
+    .replace(/\bbrg\b/gi, 'barang')
+    .replace(/\b(?:kluar|klr)\b/gi, 'keluar')
+    .replace(/\bmsk\b/gi, 'masuk')
+    .replace(/\bhbs\b/gi, 'habis')
+    .replace(/\bksg\b/gi, 'kosong')
+    .replace(/\bbln\b/gi, 'bulan')
+    .replace(/\bmgg\b/gi, 'minggu')
+    .replace(/\bhr\b/gi, 'hari')
     .replace(/\bdi\s+bawah\b/gi, 'dibawah')
     .replace(/\bdi\s+atas\b/gi, 'diatas')
     .replace(/\bsatu\s+set\b/gi, '1 set')
@@ -444,7 +455,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
 
   const tokens = tokenize(q);
   let dataset = detectDataset(tokens, q, req.dataset);
-  const explicitAll = /\b(?:semua\s+(?:stok|barang|data|gudang|db|database)|seluruh\s+(?:stok|barang|gudang)|semuanya|gabung(?:an)?|pakaian\s+dan\s+bahan)\b/i.test(q);
+  const explicitAll = /\b(?:semua\s+(?:stok|barang|data|gudang|db|database)|seluruh\s+(?:stok|barang|gudang)|semuanya|gabung(?:an)?|pakaian\s+dan\s+bahan|(?:yang|yg)\s+lain(?:nya)?|lainnya)\b/i.test(q);
   if (dataset === 'all' && !explicitAll && (req.previousDataset === 'legging' || req.previousDataset === 'supplies')) {
     dataset = req.previousDataset;
   }
@@ -505,23 +516,64 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
     extraStop.push('benang', 'karet');
   }
 
-  let selected = pool.filter(r => buildRowScore(r, tokens, uniqueColors, sizes, materials, groups, extraStop));
+  let effectiveTokens = tokens;
+  let effectiveExtraStop = [...extraStop];
+  let selected = pool.filter(r => buildRowScore(r, effectiveTokens, uniqueColors, sizes, materials, groups, effectiveExtraStop));
 
   // If 0 rows matched solely because of an unrecognized Indonesian conversational word/typo:
-  // 1) If the user specified real catalog attributes/terms, re-filter using only real catalog terms.
-  // 2) If the user did NOT name an unknown product right after stok/barang/produk/cari (e.g. "kenapa gua mao cek stok"),
+  // 1) Try 1-edit-distance typo correction against real catalog vocabulary for words >= 5 chars (e.g. "benag" -> "benang").
+  // 2) If the user specified real catalog attributes/terms, re-filter ignoring non-catalog conversational filler.
+  // 3) If the user did NOT name an unknown product right after stok/barang/produk/cari (e.g. "kenapa gua mao cek stok"),
   //    return the full active dataset pool instead of failing with 0 rows.
   if (!selected.length) {
     const vocab = new Set(pool.flatMap(r => [...tokenize(r.p), ...tokenize(r.v), ...tokenize(r.g)]));
-    const nonCatalogWords = rawExtraWords.filter(w => !vocab.has(w) && ![...vocab].some(v => v.startsWith(w) && w.length >= 3));
-    const hasCatalogTerm = hasSpecificAttr || rawExtraWords.some(w => vocab.has(w) || [...vocab].some(v => v.startsWith(w) && w.length >= 3));
-    if (hasCatalogTerm && nonCatalogWords.length) {
-      selected = pool.filter(r => buildRowScore(r, tokens, uniqueColors, sizes, materials, groups, [...extraStop, ...nonCatalogWords]));
-    } else if (!hasCatalogTerm && nonCatalogWords.length) {
-      const afterTarget = q.match(/\b(?:stok|barang|produk|varian|cari(?:kan|in)?)\s+([a-z0-9]{3,})\b/i);
-      const namedUnknownProduct = Boolean(afterTarget && nonCatalogWords.includes(norm(afterTarget[1])));
-      if (!namedUnknownProduct) {
-        selected = pool.slice();
+    const vocabList = [...vocab].filter(v => v.length >= 4);
+    const withinOneEdit = (a, b) => {
+      if (Math.abs(a.length - b.length) > 1) return false;
+      let i = 0, j = 0, diffs = 0;
+      while (i < a.length && j < b.length) {
+        if (a[i] === b[j]) { i++; j++; continue; }
+        if (++diffs > 1) return false;
+        if (a.length > b.length) i++;
+        else if (b.length > a.length) j++;
+        else { i++; j++; }
+      }
+      return diffs + (a.length - i) + (b.length - j) <= 1;
+    };
+    const correctedTokens = tokens.map(w => {
+      if (w.length < 5 || QUERY_STOP_WORDS.has(w) || vocab.has(w)) return w;
+      const hit = vocabList.find(v => withinOneEdit(w, v));
+      return hit || w;
+    });
+    if (correctedTokens.some((w, idx) => w !== tokens[idx])) {
+      const cExtra = getExtraQueryWords(correctedTokens, uniqueColors, materials, groups);
+      const cMatch = pool.filter(r => buildRowScore(r, correctedTokens, uniqueColors, sizes, materials, groups, effectiveExtraStop));
+      if (cMatch.length) {
+        effectiveTokens = correctedTokens;
+        selected = cMatch;
+      } else {
+        const cNonCat = cExtra.filter(w => !vocab.has(w) && !vocabList.some(v => v.startsWith(w) && w.length >= 3));
+        const cHasCat = hasSpecificAttr || cExtra.some(w => vocab.has(w) || vocabList.some(v => v.startsWith(w) && w.length >= 3));
+        if (cHasCat && cNonCat.length) {
+          effectiveTokens = correctedTokens;
+          effectiveExtraStop = [...effectiveExtraStop, ...cNonCat];
+          selected = pool.filter(r => buildRowScore(r, effectiveTokens, uniqueColors, sizes, materials, groups, effectiveExtraStop));
+        }
+      }
+    }
+    if (!selected.length) {
+      const nonCatalogWords = rawExtraWords.filter(w => !vocab.has(w) && !vocabList.some(v => v.startsWith(w) && w.length >= 3));
+      const hasCatalogTerm = hasSpecificAttr || rawExtraWords.some(w => vocab.has(w) || vocabList.some(v => v.startsWith(w) && w.length >= 3));
+      if (hasCatalogTerm && nonCatalogWords.length) {
+        effectiveExtraStop = [...effectiveExtraStop, ...nonCatalogWords];
+        selected = pool.filter(r => buildRowScore(r, effectiveTokens, uniqueColors, sizes, materials, groups, effectiveExtraStop));
+      } else if (!hasCatalogTerm && nonCatalogWords.length) {
+        const afterTarget = normalizeText(q).match(/\b(?:stok|barang|produk|varian|cari(?:kan|in)?)\s+([a-z0-9]{3,})\b/i);
+        const namedUnknownProduct = Boolean(afterTarget && nonCatalogWords.includes(norm(afterTarget[1])));
+        if (!namedUnknownProduct) {
+          effectiveExtraStop = [...effectiveExtraStop, ...nonCatalogWords];
+          selected = pool.slice();
+        }
       }
     }
   }
@@ -708,7 +760,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       const matchesProductAndKind = m => {
         if (kindFilter && m.kind !== kindFilter) return false;
         if (!hasProductFilter) return true;
-        return selKeys.has(m.ds + '|' + norm(m.p) + '|' + norm(m.v)) || buildRowScore({ p: m.p, v: m.v, g: '' }, tokens, uniqueColors, sizes, materials, groups, extraStop);
+        return selKeys.has(m.ds + '|' + norm(m.p) + '|' + norm(m.v)) || buildRowScore({ p: m.p, v: m.v, g: '' }, effectiveTokens, uniqueColors, sizes, materials, groups, effectiveExtraStop);
       };
       const allMatchingMoves = allMoves.filter(matchesProductAndKind).sort((a, b) => (b.d > a.d ? 1 : b.d < a.d ? -1 : b.row - a.row));
       const filteredMoves = mStart
