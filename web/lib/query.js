@@ -4,7 +4,7 @@ const { SHEET_NAMES, readCatalog, readOwnerNotas, jakartaToday, norm } = require
 const { generateText } = require('./gemini');
 
 const SIZES = ['xxxs', 'xxs', 'xs', 's', 'm', 'l', 'xl', 'xxl', 'xxxl', 'xxxxl', 'std', 'jmb', 'allsize'];
-const VOICE_DATA_RE = /\b(?:stok|stop|persediaan|gudang|legging|leging|lejing|shortpan|shortpen|sorban|tanktop|manset|singlet|celana|kaos|spandek|benang|karet|jarum|minyak|obras|jahit|jait|sku|varian|kategori|\d+\s*(?:kodi|pcs)|habis|menipis|kosong|negatif|opname|restock|restok|produksi|rekap|laporan|ringkasan|briefing|morning\s+brief|kondisi\s+toko|status\s+gudang|nota|faktur|invoice|sojun|daerah|arsip|transaksi|mutasi|riwayat|pengeluaran|pemasukan|terlaris|laku|tren|banding(?:kan)?|selisih|kemarin|omzet|omset|penjualan|harga|modal|barang\s+(?:[\w-]+\s+){0,3}(?:masuk|keluar)|(?:paling\s+banyak|terbanyak)\s+(?:keluar|masuk|terjual)|catat\s+(?:stok|nota|barang)|input\s+(?:stok|nota|barang)|tambah\s+stok|kurang(?:i)?\s+stok|cek\s+(?:data|barang|produk|harga))\b/i;
+const VOICE_DATA_RE = /\b(?:stok|stop|persediaan|gudang|database|db|sheets?|spreadsheet|legging|leging|lejing|shortpan|shortpen|sorban|tanktop|manset|singlet|celana|kaos|spandek|benang|karet|jarum|minyak|obras|jahit|jait|sku|varian|kategori|\d+\s*(?:kodi|pcs)|habis|menipis|kosong|negatif|opname|restock|restok|produksi|rekap|laporan|ringkasan|briefing|morning\s+brief|kondisi\s+toko|status\s+gudang|nota|faktur|invoice|sojun|daerah|arsip|transaksi|mutasi|riwayat|pengeluaran|pemasukan|terlaris|laku|tren|banding(?:kan)?|selisih|kemarin|omzet|omset|penjualan|harga|modal|barang\s+(?:[\w-]+\s+){0,3}(?:masuk|keluar)|(?:paling\s+banyak|terbanyak)\s+(?:keluar|masuk|terjual)|catat\s+(?:stok|nota|barang)|input\s+(?:stok|nota|barang)|tambah\s+stok|kurang(?:i)?\s+stok|cek\s+(?:data|barang|produk|harga))\b/i;
 const PSIKOTES_RE = /\b(?:psikotes|psikotest|deret\s+angka|deret\s+huruf|deret|silogisme|analogi|sinonim|antonim|figural|spasial|tiu|tpa|cpns|bumn|snbt|utbk|latihan\s+soal|kerjakan\s+soal|pecahkan\s+soal|jawab\s+soal|soal\s+logika|soal\s+matematika|soal\s+hitung|hitung(?:lah|kan)?|berapakah\s+angka|angka\s+selanjutnya|pola\s+bilangan|peluang|persamaan|akar\s+kuadrat|logaritma|premis|kesimpulan|pilihan\s+ganda)\b/i;
 
 function isComplexReasoning(q) {
@@ -197,7 +197,36 @@ function detectDataset(tokens, rawQ, reqDataset) {
   return 'all';
 }
 
-function buildRowScore(row, qTokens, knownColors, sizes, materials, groups) {
+const QUERY_STOP_WORDS = new Set([
+  'cek', 'cekkan', 'cekin', 'stok', 'stoknya', 'persediaan', 'sisa', 'tersisa', 'tersedia', 'ready',
+  'berapa', 'dong', 'ya', 'yang', 'di', 'ke', 'dari', 'dan', 'atau', 'sama', 'untuk', 'buat', 'tolong',
+  'tampilkan', 'tunjukkan', 'tunjukin', 'lihat', 'liat', 'kasih', 'cari', 'ada', 'adakah', 'apakah',
+  'gak', 'nggak', 'tidak', 'semua', 'semuanya', 'seluruh', 'total', 'jumlah', 'barang', 'barangnya',
+  'produk', 'produknya', 'varian', 'variannya', 'warna', 'warnanya', 'ukuran', 'ukurannya', 'habis',
+  'kosong', 'menipis', 'rendah', 'negatif', 'minus', 'kodi', 'pcs', 'dalam', 'satuan', 'ubah', 'konversi',
+  'zandila', 'nova', 'ai', 'toko', 'gudang', 'hari', 'ini', 'itu', 'sekarang', 'saat', 'terbaru', 'update', 'live',
+  'bahan', 'baku', 'pakaian', 'shortpan', 'dibawah', 'kurang', 'lebih', 'diatas',
+  'per', 'kategori', 'jenis', 'grup', 'kelompok', 'bagian', 'tiap', 'setiap', 'masing',
+  'nol', '0', 'estimasi', 'restock', 'restok', 'keluar', 'masuk', 'mutasi', 'riwayat', 'catatan', 'histori', 'history',
+  'log', 'transaksi', 'pergerakan', 'arus', 'paling', 'banyak', 'terlaris', 'terbanyak',
+  'minggu', 'seminggu', 'bulan', 'sebulan', 'tahun', 'kemarin', 'lalu', 'terakhir', 'periode', 'tanggal', 'tgl', 'waktu',
+  'januari', 'jan', 'februari', 'feb', 'maret', 'mar', 'april', 'apr', 'mei', 'juni', 'jun', 'juli', 'jul',
+  'agustus', 'agt', 'agu', 'september', 'sep', 'oktober', 'okt', 'november', 'nov', 'desember', 'des',
+  'data', 'datanya', 'database', 'db', 'sheets', 'sheet', 'spreadsheet', 'tab', 'isi', 'asli',
+  'daftar', 'list', 'tabel', 'rekap', 'laporan', 'ringkasan', 'info', 'informasi', 'rincian', 'detail',
+  'lengkap', 'keseluruhan', 'selengkapnya', 'coba', 'mau', 'ingin', 'minta', 'aja', 'saja', 'doang', 'hanya', 'cuma', 'cuman', 'khusus', 'nih', 'deh',
+  'sih', 'kan', 'dong', 'gua', 'gue', 'aku', 'saya', 'nya', 'masih', 'tinggal', 'punya', 'gimana', 'bagaimana',
+  'apa', 'mana', 'tadi', 'baru', 'barusan', 'tercatat', 'catat',
+  ...SIZES
+]);
+
+function getExtraQueryWords(qTokens, knownColors, materials, groups, extraStop = []) {
+  const stop = new Set([...QUERY_STOP_WORDS, ...materials, ...groups, ...extraStop]);
+  const colorWordSet = new Set(knownColors.flatMap(c => tokenize(c)));
+  return qTokens.filter(w => !stop.has(w) && !colorWordSet.has(w) && !/^\d+$/.test(w));
+}
+
+function buildRowScore(row, qTokens, knownColors, sizes, materials, groups, extraStop = []) {
   const pTokens = new Set(tokenize(row.p));
   const vTokens = new Set(tokenize(row.v));
   const gTokens = new Set(tokenize(row.g));
@@ -225,30 +254,7 @@ function buildRowScore(row, qTokens, knownColors, sizes, materials, groups) {
   }
 
   // Remaining meaningful filter words (e.g., "obras", "jait", "besar", "kecil", "benang", "karet")
-  const stop = new Set([
-    'cek', 'cekkan', 'cekin', 'stok', 'stoknya', 'persediaan', 'sisa', 'tersisa', 'tersedia', 'ready',
-    'berapa', 'dong', 'ya', 'yang', 'di', 'ke', 'dari', 'dan', 'atau', 'sama', 'untuk', 'buat', 'tolong',
-    'tampilkan', 'tunjukkan', 'tunjukin', 'lihat', 'liat', 'kasih', 'cari', 'ada', 'adakah', 'apakah',
-    'gak', 'nggak', 'tidak', 'semua', 'semuanya', 'seluruh', 'total', 'jumlah', 'barang', 'barangnya',
-    'produk', 'produknya', 'varian', 'variannya', 'warna', 'warnanya', 'ukuran', 'ukurannya', 'habis',
-    'kosong', 'menipis', 'rendah', 'negatif', 'minus', 'kodi', 'pcs', 'dalam', 'satuan', 'ubah', 'konversi',
-    'zandila', 'nova', 'ai', 'toko', 'gudang', 'hari', 'ini', 'itu', 'sekarang', 'saat', 'terbaru', 'update', 'live',
-    'bahan', 'baku', 'pakaian', 'shortpan', 'dibawah', 'kurang', 'lebih', 'diatas',
-    'per', 'kategori', 'jenis', 'grup', 'kelompok', 'bagian', 'tiap', 'setiap', 'masing',
-    'nol', '0', 'estimasi', 'restock', 'restok', 'keluar', 'masuk', 'mutasi', 'riwayat', 'catatan', 'histori', 'history',
-    'log', 'transaksi', 'pergerakan', 'arus', 'paling', 'banyak', 'terlaris', 'terbanyak',
-    'minggu', 'seminggu', 'bulan', 'sebulan', 'tahun', 'kemarin', 'lalu', 'terakhir', 'periode', 'tanggal', 'tgl', 'waktu',
-    'januari', 'jan', 'februari', 'feb', 'maret', 'mar', 'april', 'apr', 'mei', 'juni', 'jun', 'juli', 'jul',
-    'agustus', 'agt', 'agu', 'september', 'sep', 'oktober', 'okt', 'november', 'nov', 'desember', 'des',
-    'data', 'datanya', 'database', 'sheets', 'sheet', 'spreadsheet',
-    'daftar', 'list', 'tabel', 'rekap', 'laporan', 'ringkasan', 'info', 'informasi', 'rincian', 'detail',
-    'lengkap', 'keseluruhan', 'selengkapnya', 'coba', 'mau', 'ingin', 'minta', 'aja', 'saja', 'doang', 'hanya', 'cuma', 'cuman', 'khusus', 'nih', 'deh',
-    'sih', 'kan', 'dong', 'gua', 'gue', 'aku', 'saya', 'nya', 'masih', 'tinggal', 'punya', 'gimana', 'bagaimana',
-    'apa', 'mana', 'tadi', 'baru', 'barusan', 'tercatat', 'catat',
-    ...SIZES, ...materials, ...groups
-  ]);
-  const colorWordSet = new Set(knownColors.flatMap(c => tokenize(c)));
-  const extraWords = qTokens.filter(w => !stop.has(w) && !colorWordSet.has(w) && !/^\d+$/.test(w));
+  const extraWords = getExtraQueryWords(qTokens, knownColors, materials, groups, extraStop);
   if (extraWords.length) {
     const allMatch = extraWords.every(w => allTokens.has(w) || [...allTokens].some(t => t.startsWith(w) && w.length >= 3));
     if (!allMatch) return false;
@@ -469,7 +475,20 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
   const wantsRanking = /\b(?:terlaris|paling\s+banyak\s+keluar|terbanyak\s+keluar|peringkat)\b/i.test(q);
   const wantsMovement = /\b(?:(?:barang|stok|riwayat|catatan|data|log)\s+(?:masuk|keluar)|mutasi|riwayat\s+transaksi)\b/i.test(q);
 
-  let selected = pool.filter(r => buildRowScore(r, tokens, uniqueColors, sizes, materials, groups));
+  // Match whole Google Sheets tab totals when the user refers to the tab broadly
+  // (e.g. "cek stok legging", "database stok legging", "stok benang & karet")
+  // without specific product sub-filters, so AI totals always match the DB & dashboard.
+  const extraStop = [];
+  const hasSpecificAttr = sizes.length > 0 || materials.length > 0 || groups.length > 0 || uniqueColors.length > 0;
+  const rawExtraWords = getExtraQueryWords(tokens, uniqueColors, materials, groups);
+  const strictLeggingOnly = /\b(?:khusus|hanya|cuma|cuman)\s+legging\b/i.test(q);
+  if (dataset === 'legging' && !strictLeggingOnly && !hasSpecificAttr && rawExtraWords.length === 1 && rawExtraWords[0] === 'legging') {
+    extraStop.push('legging');
+  } else if (dataset === 'supplies' && !hasSpecificAttr && rawExtraWords.length === 2 && rawExtraWords.includes('benang') && rawExtraWords.includes('karet')) {
+    extraStop.push('benang', 'karet');
+  }
+
+  let selected = pool.filter(r => buildRowScore(r, tokens, uniqueColors, sizes, materials, groups, extraStop));
 
   // Support multi-item queries in a single sentence (e.g., "cek stok benang obras hitam sama karet besar")
   const splitTarget = q.replace(/\b(?:masuk\s+dan\s+keluar|keluar\s+dan\s+masuk)\b/gi, 'mutasi');
@@ -772,7 +791,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       convertTo ? 'Konversi: ' + convertTo.toUpperCase() : ''
     ].filter(Boolean).join(' · '),
     headers: ['Kategori', 'Warna', 'Satuan', 'Stok akhir'],
-    rows: outRows.slice(0, 250),
+    rows: outRows.slice(0, 2000),
     totalRows: outRows.length,
     totalText,
     routeMode: 'Vercel API' + (modelUsed ? ' · ' + modelUsed : ' · Google Sheets langsung') + ' (' + ms + ' ms)',
