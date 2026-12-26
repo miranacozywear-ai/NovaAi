@@ -157,8 +157,9 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
   }
 
   const cap = getCapabilities(env);
+  const standaloneAiOnly = cap.geminiDirect && !cap.sheetsDirect && !cap.gasFallback && !cap.hasTokenConfigured;
   let isOwner = false;
-  if (token) {
+  if (token && !standaloneAiOnly) {
     if (!cap.hasTokenConfigured) {
       return {
         ok: false,
@@ -369,9 +370,18 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
           // Pure AI Assistant mode (works cleanly even when Google Sheets database is removed!)
           const t0 = Date.now();
           const memTxt = typeof reqObj.storeMemory === 'string' ? reqObj.storeMemory.trim().slice(0, 800) : '';
+          const histRaw = Array.isArray(reqObj.recentHistory) ? reqObj.recentHistory.slice(-6) : [];
+          const histLines = histRaw
+            .filter(h => h && typeof h.text === 'string' && h.text.trim())
+            .map(h => (h.role === 'user' ? 'Pengguna: ' : 'Nova AI: ') + h.text.replace(/\s+/g, ' ').trim().slice(0, 280));
+          const userPrompt = [
+            memTxt ? ('Catatan preferensi pengguna:\n' + memTxt) : '',
+            histLines.length ? ('Konteks singkat percakapan terakhir:\n' + histLines.join('\n')) : '',
+            (histLines.length || memTxt) ? ('Pertanyaan terbaru:\n' + (qStr || 'Halo')) : (qStr || 'Halo')
+          ].filter(Boolean).join('\n\n');
           const g = await generateText({
-            system: 'Kamu adalah Zandila AI, asisten pribadi cerdas dengan penalaran tajam dan terstruktur dalam bahasa Indonesia. Saat ini mode AI mandiri aktif tanpa koneksi database Google Sheets, jadi jawab pertanyaan umum, analisis, penulisan, strategi, dan diskusi secara langsung. Jangan mengarang angka stok toko.' + (memTxt ? '\nMemori pengguna:\n' + memTxt : ''),
-            prompt: qStr || 'Halo',
+            system: 'Kamu adalah Nova AI, asisten pribadi cerdas dengan penalaran tajam dan terstruktur dalam bahasa Indonesia. Saat ini mode AI mandiri aktif tanpa koneksi database eksternal, jadi jawab pertanyaan umum, analisis, penulisan, strategi, latihan soal, dan diskusi secara langsung. Jangan mengarang angka stok toko.',
+            prompt: userPrompt,
             modelId: reqObj.modelId,
             thinking: reqObj.thinking || 'medium',
             maxOutputTokens: 1536
@@ -381,13 +391,13 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
             conversationId: reqObj.conversationId || '',
             revision: Number.isSafeInteger(reqObj.revision) ? reqObj.revision : 0,
             general: true,
-            title: 'Zandila AI (Mode Mandiri)',
+            title: 'Nova AI',
             summary: g.text,
             narrative: g.text,
             headers: [],
             rows: [],
             totalRows: 0,
-            source: 'Mode AI Mandiri (tanpa database)',
+            source: 'Nova AI · Mode Mandiri',
             routeMode: 'Vercel API · ' + g.model + ' (' + (Date.now() - t0) + ' ms)',
             explain: { models: g.attempts, ms: Date.now() - t0, engine: 'vercel-api' }
           };
