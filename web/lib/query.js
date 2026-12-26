@@ -480,7 +480,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
   // Movement ranking / restock projection queries
   const wantsRestock = /\b(?:restock|restok|estimasi|prioritas\s+produksi|hari\s+stok)\b/i.test(q);
   const wantsRanking = /\b(?:terlaris|paling\s+banyak\s+keluar|terbanyak\s+keluar|peringkat)\b/i.test(q);
-  const wantsMovement = /\b(?:(?:barang|stok|riwayat|catatan|data|log)\s+(?:masuk|keluar)|mutasi|riwayat\s+transaksi)\b/i.test(q);
+  const wantsMovement = /\b(?:(?:barang|stok|riwayat|catatan|data|log|yang|yg)?\s*(?:masuk|keluar)|mutasi|pengeluaran|pemasukan|riwayat\s+transaksi)\b/i.test(q);
 
   // Match whole Google Sheets tab totals when the user refers to the tab broadly
   // (e.g. "cek stok legging", "database stok legging", "stok benang & karet")
@@ -672,8 +672,8 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
           periodLabel = mStart + ' s.d. ' + mEnd;
         }
       }
-      const hasIn = /\b(?:barang|stok|riwayat|catatan|mutasi|data|log)?\s*masuk\b/i.test(q);
-      const hasOut = /\b(?:barang|stok|riwayat|catatan|mutasi|data|log)?\s*keluar\b/i.test(q);
+      const hasIn = /\b(?:masuk|pemasukan)\b/i.test(q);
+      const hasOut = /\b(?:keluar|pengeluaran)\b/i.test(q);
       const kindFilter = hasIn && !hasOut ? 'masuk' : hasOut && !hasIn ? 'keluar' : '';
       const hasProductFilter = selected.length < pool.length;
       const filteredMoves = allMoves
@@ -681,25 +681,26 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
           if (mStart && (m.d < mStart || m.d > mEnd)) return false;
           if (kindFilter && m.kind !== kindFilter) return false;
           if (!hasProductFilter) return true;
-          return selKeys.has(m.ds + '|' + norm(m.p) + '|' + norm(m.v)) || buildRowScore({ p: m.p, v: m.v, g: '' }, tokens, uniqueColors, sizes, materials, groups);
+          return selKeys.has(m.ds + '|' + norm(m.p) + '|' + norm(m.v)) || buildRowScore({ p: m.p, v: m.v, g: '' }, tokens, uniqueColors, sizes, materials, groups, extraStop);
         })
         .sort((a, b) => (b.d > a.d ? 1 : b.d < a.d ? -1 : b.row - a.row));
       const inSum = summarizeByUnit(filteredMoves.filter(m => m.kind === 'masuk'), convertTo);
       const outSum = summarizeByUnit(filteredMoves.filter(m => m.kind === 'keluar'), convertTo);
       const actualRange = filteredMoves.length ? (filteredMoves[filteredMoves.length - 1].d + ' s.d. ' + filteredMoves[0].d) : periodLabel;
       const summary = filteredMoves.length
-        ? filteredMoves.length + ' mutasi (' + actualRange + ') · Masuk: ' + inSum + ' · Keluar: ' + outSum + (mStart ? '.' : '. (Ingin saring periode tertentu? Sebutkan misalnya "bulan 10" atau "7 hari terakhir".)')
+        ? filteredMoves.length + ' mutasi (' + actualRange + ') · ' + (kindFilter === 'keluar' ? 'Total Keluar: ' + outSum : kindFilter === 'masuk' ? 'Total Masuk: ' + inSum : ('Masuk: ' + inSum + ' · Keluar: ' + outSum)) + (mStart ? '.' : '. (Ingin saring periode tertentu? Sebutkan misalnya "bulan 10" atau "7 hari terakhir".)')
         : 'Tidak ada catatan mutasi barang pada periode ' + periodLabel + ' untuk filter tersebut.';
       return {
         ...baseMeta,
+        dataset,
         title: kindFilter === 'masuk' ? 'Riwayat barang masuk' : kindFilter === 'keluar' ? 'Riwayat barang keluar' : 'Riwayat mutasi barang',
         summary,
         narrative: summary,
         period: actualRange,
         headers: ['Tanggal', 'Kategori', 'Warna', 'Arah', 'Jumlah', 'Satuan'],
-        rows: filteredMoves.slice(0, 200).map(m => [m.d, m.p, m.v, m.kind === 'masuk' ? 'Masuk' : 'Keluar', m.n, m.u]),
+        rows: filteredMoves.slice(0, 2000).map(m => [m.d, m.p, m.v, m.kind === 'masuk' ? 'Masuk' : 'Keluar', m.n, m.u]),
         totalRows: filteredMoves.length,
-        totalText: 'Masuk: ' + inSum + ' · Keluar: ' + outSum,
+        totalText: kindFilter === 'keluar' ? ('Keluar: ' + outSum) : kindFilter === 'masuk' ? ('Masuk: ' + inSum) : ('Masuk: ' + inSum + ' · Keluar: ' + outSum),
         routeMode: 'Vercel API · Google Sheets langsung (' + (Date.now() - t0) + ' ms)',
         source: 'Log Mutasi Google Sheets'
       };
