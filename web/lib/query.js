@@ -215,10 +215,10 @@ const QUERY_STOP_WORDS = new Set([
   'agustus', 'agt', 'agu', 'september', 'sep', 'oktober', 'okt', 'november', 'nov', 'desember', 'des',
   'data', 'datanya', 'database', 'db', 'sheets', 'sheet', 'spreadsheet', 'tab', 'isi', 'asli',
   'daftar', 'list', 'tabel', 'rekap', 'laporan', 'ringkasan', 'info', 'informasi', 'rincian', 'detail',
-  'lengkap', 'keseluruhan', 'selengkapnya', 'coba', 'mau', 'mo', 'mw', 'ingin', 'pengen', 'pingin', 'pgn', 'butuh', 'perlu', 'minta', 'bisa', 'dapat', 'boleh', 'mampu',
-  'aja', 'saja', 'doang', 'hanya', 'cuma', 'cuman', 'khusus', 'lain', 'lainnya', 'selain', 'nih', 'deh', 'tuh', 'kok', 'mah', 'lah', 'kah', 'lho', 'loh', 'bgt', 'banget', 'sekali',
-  'sih', 'kan', 'gua', 'gue', 'gw', 'aku', 'saya', 'lu', 'lo', 'kamu', 'anda', 'kita', 'kami', 'kak', 'bang', 'bro', 'bos', 'min', 'sis', 'gan', 'mas', 'mba', 'mbak',
-  'nya', 'masih', 'tinggal', 'punya', 'gimana', 'gmn', 'bagaimana', 'kenapa', 'knp', 'mengapa', 'beda', 'perbedaan', 'selisih', 'sesuai', 'cocok', 'sudah', 'udah', 'belum', 'blm', 'lagi', 'dulu', 'terus', 'kalo', 'kalau', 'emang', 'memang', 'dengan', 'tanpa', 'pake', 'pakai',
+  'lengkap', 'keseluruhan', 'selengkapnya', 'coba', 'mau', 'mao', 'mo', 'mw', 'ingin', 'pengen', 'pengin', 'pingin', 'pgn', 'butuh', 'perlu', 'minta', 'bisa', 'dapat', 'boleh', 'mampu',
+  'aja', 'aj', 'saja', 'doang', 'doank', 'hanya', 'cuma', 'cuman', 'cma', 'khusus', 'lain', 'lainnya', 'selain', 'nih', 'ni', 'deh', 'tuh', 'tu', 'kok', 'ko', 'koq', 'mah', 'lah', 'kah', 'lho', 'loh', 'bgt', 'bgd', 'banget', 'sekali',
+  'sih', 'si', 'kan', 'kn', 'gua', 'gue', 'gw', 'aku', 'saya', 'lu', 'lo', 'kamu', 'anda', 'kita', 'kami', 'kak', 'bang', 'bro', 'bos', 'min', 'sis', 'gan', 'mas', 'mba', 'mbak',
+  'nya', 'masih', 'tinggal', 'punya', 'gimana', 'gmn', 'gmna', 'bagaimana', 'kenapa', 'knapa', 'knp', 'mengapa', 'beda', 'perbedaan', 'selisih', 'sesuai', 'cocok', 'sudah', 'udah', 'udh', 'sdh', 'belum', 'blm', 'lagi', 'lg', 'dulu', 'terus', 'kalo', 'kalau', 'emang', 'emg', 'memang', 'dengan', 'dgn', 'tanpa', 'pake', 'pakai', 'tapi', 'tp', 'tpi', 'padahal', 'karena', 'krn', 'soalnya', 'ga', 'gk', 'ngga', 'tdk', 'utk', 'bener', 'bnr', 'salah', 'error', 'eror', 'gagal', 'hasil', 'hasilnya',
   'apa', 'mana', 'tadi', 'baru', 'barusan', 'tercatat', 'catat', 'gitu', 'gini', 'soal', 'tentang', 'mengenai', 'terkait',
   ...SIZES
 ]);
@@ -507,14 +507,22 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
 
   let selected = pool.filter(r => buildRowScore(r, tokens, uniqueColors, sizes, materials, groups, extraStop));
 
-  // If 0 rows matched solely because of an unrecognized Indonesian conversational word
-  // while the user DID specify real catalog attributes/terms, re-filter using only real catalog terms.
+  // If 0 rows matched solely because of an unrecognized Indonesian conversational word/typo:
+  // 1) If the user specified real catalog attributes/terms, re-filter using only real catalog terms.
+  // 2) If the user did NOT name an unknown product right after stok/barang/produk/cari (e.g. "kenapa gua mao cek stok"),
+  //    return the full active dataset pool instead of failing with 0 rows.
   if (!selected.length) {
     const vocab = new Set(pool.flatMap(r => [...tokenize(r.p), ...tokenize(r.v), ...tokenize(r.g)]));
     const nonCatalogWords = rawExtraWords.filter(w => !vocab.has(w) && ![...vocab].some(v => v.startsWith(w) && w.length >= 3));
     const hasCatalogTerm = hasSpecificAttr || rawExtraWords.some(w => vocab.has(w) || [...vocab].some(v => v.startsWith(w) && w.length >= 3));
     if (hasCatalogTerm && nonCatalogWords.length) {
       selected = pool.filter(r => buildRowScore(r, tokens, uniqueColors, sizes, materials, groups, [...extraStop, ...nonCatalogWords]));
+    } else if (!hasCatalogTerm && nonCatalogWords.length) {
+      const afterTarget = q.match(/\b(?:stok|barang|produk|varian|cari(?:kan|in)?)\s+([a-z0-9]{3,})\b/i);
+      const namedUnknownProduct = Boolean(afterTarget && nonCatalogWords.includes(norm(afterTarget[1])));
+      if (!namedUnknownProduct) {
+        selected = pool.slice();
+      }
     }
   }
 
