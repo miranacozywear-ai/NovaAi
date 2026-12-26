@@ -1,7 +1,8 @@
 'use strict';
 
-// Nova AI — 100% Pure Standalone Gemini AI Backend (Zero Database / Zero Google Sheets)
+// Nova AI + Zandila Dual-Mode Backend (Auto-detects Google Sheets DB when configured)
 const crypto = require('crypto');
+const { getServiceAccountConfig, readCatalog, appendFeedbackRow, readFeedbackRows } = require('../lib/sheets');
 const {
   TTS_VOICES,
   DEFAULT_MODELS,
@@ -12,16 +13,41 @@ const {
   generateText,
   generateMultimodal
 } = require('../lib/gemini');
+const { buildDashboard, queryInventoryDirect } = require('../lib/query');
+const {
+  buatDraftOperatorNative,
+  draftAdminNative,
+  tinjauOperatorNative,
+  simpanOperatorNative,
+  inspectSchemaNative,
+  diagnoseZandilaNative
+} = require('../lib/operator');
 
 const MAX_BODY_BYTES = 9 * 1024 * 1024;
 const ALLOWED_FNS = new Set([
   'pingWebZandila',
   'statusZandilaV36',
+  'statusOperatorV8',
+  'dashboardZandila',
   'tanyaZandila',
   'suaraZandilaV36',
   'tokenSuaraLiveV36',
-  'laporFeedbackV36'
+  'laporFeedbackV36',
+  'bacaFeedbackV36',
+  'draftAdminV14',
+  'buatDraftOperatorV8',
+  'tinjauOperatorV8',
+  'simpanOperatorV8',
+  'inspectSchemaV19',
+  'diagnoseZandilaV15'
 ]);
+const DB_QUERY_RE = /\b(?:stok|stop|persediaan|gudang|legging|leging|lejing|shortpan|shortpen|tanktop|manset|singlet|celana|kaos|spandek|benang|karet|jarum|minyak|obras|jahit|jait|kodi|pcs|nota|faktur|invoice|sojun|daerah|mutasi|riwayat|barang\s+(?:[\w-]+\s+){0,3}(?:masuk|keluar)|restock|restok|habis|menipis|kosong|negatif|terlaris|terbanyak|omzet|snapshot|briefing\s+pagi|database|sheets|sheet|spreadsheet)\b/i;
+
+function tokensMatch(a, b) {
+  const ha = crypto.createHash('sha256').update('zweb:' + String(a || ''), 'utf8').digest();
+  const hb = crypto.createHash('sha256').update('zweb:' + String(b || ''), 'utf8').digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
 
 const PSIKOTES_RE = /\b(?:psikotes|psikotest|deret\s+angka|deret\s+huruf|deret|silogisme|analogi|sinonim|antonim|figural|spasial|tiu|tpa|cpns|bumn|snbt|utbk|latihan\s+soal|kerjakan\s+soal|pecahkan\s+soal|jawab\s+soal|soal\s+logika|soal\s+matematika|soal\s+hitung|hitung(?:lah|kan)?|berapakah\s+angka|angka\s+selanjutnya|pola\s+bilangan|peluang|persamaan|akar\s+kuadrat|logaritma|premis|kesimpulan|pilihan\s+ganda)\b/i;
 const COMPLEX_RE = /\b(?:banding(?:kan)?|perbandingan|lebih\s+baik|prioritas|strategi|analisis|analisa|hitung(?:kan)?|selisih|kenapa|mengapa|bagaimana|solusi|rekomendasi|saran|mana\s+yang|duluan|prediksi|rencana|evaluasi|kesimpulan|kode|coding|program|arsitektur|debug|refactor|jelaskan|bedah)\b/i;
@@ -424,6 +450,10 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
   }
 
   const geminiDirect = Boolean(getApiKey(env));
+  const sheetsDirect = getServiceAccountConfig(env).configured;
+  const expectedToken = String(env.ZANDILA_WEB_TOKEN || '').trim();
+  const reqToken = String(body.token || '').trim();
+  const isOwner = Boolean(expectedToken && reqToken && tokensMatch(reqToken, expectedToken));
   try {
     let data;
     switch (fn) {
@@ -431,31 +461,33 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
         data = {
           ok: true,
           version: 36,
-          engine: 'nova-ai',
-          standaloneAI: true,
-          nativeMode: geminiDirect,
-          owner: false,
+          engine: sheetsDirect ? 'vercel-api' : 'nova-ai',
+          standaloneAI: !sheetsDirect,
+          nativeMode: geminiDirect || sheetsDirect,
+          owner: isOwner,
           geminiDirect,
-          sheetsDirect: false,
+          sheetsDirect,
           gasFallback: false
         };
         break;
 
-      case 'statusZandilaV36': {
+      case 'statusZandilaV36':
+      case 'statusOperatorV8': {
         const chatModel = cleanModelId(env.GEMINI_CHAT_MODEL || env.GEMINI_MODEL || DEFAULT_MODELS[0].id);
         const deepModel = cleanModelId(env.GEMINI_DEEP_MODEL || DEFAULT_MODELS[1].id);
+        const operatorEnabled = isOwner && sheetsDirect;
         data = {
           version: 36,
-          engine: 'nova-ai',
-          standaloneAI: true,
-          nativeMode: geminiDirect,
+          engine: sheetsDirect ? 'vercel-api' : 'nova-ai',
+          standaloneAI: !sheetsDirect,
+          nativeMode: geminiDirect || sheetsDirect,
           session: crypto.randomUUID(),
-          owner: false,
-          operatorEnabled: false,
-          allowed: false,
-          ready: geminiDirect,
+          owner: isOwner,
+          operatorEnabled,
+          allowed: operatorEnabled,
+          ready: geminiDirect || sheetsDirect,
           geminiDirect,
-          sheetsDirect: false,
+          sheetsDirect,
           gasFallback: false,
           models: DEFAULT_MODELS,
           defaultModel: chatModel,
@@ -467,8 +499,15 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
         break;
       }
 
+      case 'dashboardZandila': {
+        if (!sheetsDirect) throw new Error('Database Google Sheets tidak aktif pada proyek ini.');
+        const catalog = await readCatalog(env, fetchImpl);
+        data = buildDashboard(catalog);
+        break;
+      }
+
       case 'tokenSuaraLiveV36':
-        data = await mintLiveToken({ voice: args[0]?.voice, owner: false }, env, fetchImpl);
+        data = await mintLiveToken({ voice: args[0]?.voice, owner: isOwner }, env, fetchImpl);
         break;
 
       case 'suaraZandilaV36':
@@ -479,13 +518,68 @@ async function handleRpc(body, env = process.env, fetchImpl = fetch) {
         const fb = (args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) ? args[0] : {};
         const message = String(fb.message || '').trim().slice(0, 1200);
         if (!message) throw new Error('Isi laporan atau saran masih kosong.');
-        data = { ok: true, id: 'FB-' + Date.now().toString(36).toUpperCase(), savedToSheet: false, localOnly: true };
+        const entry = {
+          id: 'FB-' + Date.now().toString(36).toUpperCase(),
+          category: String(fb.category || 'Bug / Error').trim().slice(0, 40),
+          message,
+          context: String(fb.context || '').trim().slice(0, 500),
+          device: String(fb.device || '').trim().slice(0, 120)
+        };
+        if (sheetsDirect) {
+          const saved = await appendFeedbackRow(entry, env, fetchImpl);
+          data = { ok: true, id: entry.id, ...saved };
+        } else {
+          data = { ok: true, id: entry.id, savedToSheet: false, localOnly: true };
+        }
         break;
       }
 
+      case 'bacaFeedbackV36': {
+        if (!isOwner || !sheetsDirect) return { ok: false, authError: true, error: 'Akses ditolak.' };
+        const fbReq = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+        data = await readFeedbackRows(fbReq.limit || 50, env, fetchImpl);
+        break;
+      }
+
+      case 'draftAdminV14':
+        if (!isOwner || !sheetsDirect) return { ok: false, authError: true, error: 'Akses ditolak.' };
+        data = await draftAdminNative(args[0] || {}, env, fetchImpl);
+        break;
+
+      case 'buatDraftOperatorV8':
+        if (!isOwner || !sheetsDirect) return { ok: false, authError: true, error: 'Akses ditolak.' };
+        data = await buatDraftOperatorNative(args[0] || {}, env, fetchImpl);
+        break;
+
+      case 'tinjauOperatorV8':
+        if (!isOwner || !sheetsDirect) return { ok: false, authError: true, error: 'Akses ditolak.' };
+        data = await tinjauOperatorNative(args[0] || {}, env, fetchImpl);
+        break;
+
+      case 'simpanOperatorV8':
+        if (!isOwner || !sheetsDirect) return { ok: false, authError: true, error: 'Akses ditolak.' };
+        data = await simpanOperatorNative(args[0] || {}, env, fetchImpl);
+        break;
+
+      case 'inspectSchemaV19':
+        if (!isOwner || !sheetsDirect) return { ok: false, authError: true, error: 'Akses ditolak.' };
+        data = await inspectSchemaNative(env, fetchImpl);
+        break;
+
+      case 'diagnoseZandilaV15':
+        if (!isOwner || !sheetsDirect) return { ok: false, authError: true, error: 'Akses ditolak.' };
+        data = await diagnoseZandilaNative(env, fetchImpl);
+        break;
+
       case 'tanyaZandila': {
         const reqObj = (args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) ? args[0] : {};
-        data = await handlePureChat(reqObj, env, fetchImpl);
+        const qStr = String(reqObj.question || '').trim();
+        const isVisualOrTextQuiz = VISUAL_QUIZ_RE.test(qStr) || (GIVE_QUIZ_RE.test(qStr) && qStr.length < 120);
+        if (sheetsDirect && !reqObj.attachment && !isVisualOrTextQuiz && DB_QUERY_RE.test(qStr)) {
+          data = await queryInventoryDirect(reqObj, isOwner, env, fetchImpl);
+        } else {
+          data = await handlePureChat(reqObj, env, fetchImpl);
+        }
         break;
       }
 
