@@ -253,10 +253,10 @@ async function handlePureChat(reqObj, env, fetchImpl) {
   }
 
   const memNote = typeof reqObj.storeMemory === 'string' ? reqObj.storeMemory.trim().slice(0, 800) : '';
-  const histRaw = Array.isArray(reqObj.recentHistory) ? reqObj.recentHistory.slice(-6) : [];
+  const histRaw = Array.isArray(reqObj.recentHistory) ? reqObj.recentHistory.slice(-10) : [];
   const histLines = histRaw
     .filter(h => h && typeof h.text === 'string' && h.text.trim())
-    .map(h => (h.role === 'user' ? 'Pengguna: ' : 'Nova AI: ') + h.text.replace(/\s+/g, ' ').trim().slice(0, 280));
+    .map(h => (h.role === 'user' ? 'Pengguna: ' : 'Nova AI: ') + h.text.replace(/\s+/g, ' ').trim().slice(0, 800));
 
   // Image / PDF / File Vision Analysis
   if (reqObj.attachment) {

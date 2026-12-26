@@ -4100,7 +4100,7 @@
     const payload={question:q,useAI:isGeminiMode(),pendingId:s.pendingId||''};
     if(s.lastResult&&s.lastResult.dataset)payload.previousDataset=s.lastResult.dataset;
     try{
-      const turns=[...$('thread').querySelectorAll('.turn')].slice(-6).map(el=>{
+      const turns=[...$('messages').querySelectorAll('.turn')].slice(-10).map(el=>{
         const isUser=el.classList.contains('user');
         let raw='';
         if(isUser){
@@ -4110,7 +4110,7 @@
           const body=el.querySelector('.response .md, .response .summary')?.textContent?.trim()||'';
           raw=[h2,body].filter(Boolean).join(': ');
         }
-        const txt=String(raw).replace(/\s+/g,' ').trim().slice(0,280);
+        const txt=String(raw).replace(/\s+/g,' ').trim().slice(0,800);
         return txt?{role:isUser?'user':'model',text:txt}:null;
       }).filter(Boolean);
       if(turns.length)payload.recentHistory=turns;
@@ -6254,11 +6254,17 @@
   function sendVoiceChatText(){
     const inp=$('voiceChatInput');
     const txt=String(inp?.value||'').trim();
-    if(!txt||s.busy)return;
-    inp.value='';
+    if((!txt&&!s.attachment)||s.busy)return;
+    if(inp)inp.value='';
     voiceCollapsed=true;
     updateVoiceVisuals();
-    send({question:txt,useAI:true,action:''});
+    if(s.attachment){
+      send({question:txt||'Analisis lampiran ini.',attachment:s.attachment,useAI:true,attachmentConsent:true});
+    }else{
+      const qEl=$('question');
+      if(qEl){qEl.value=txt;submitQuestion();}
+      else send({question:txt,useAI:true,action:''});
+    }
   }
   if($('voiceChatAttach'))$('voiceChatAttach').onclick=e=>{
     e.stopPropagation();
