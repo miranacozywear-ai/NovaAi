@@ -772,13 +772,23 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
   if (useAI && !voiceMode && selected.length > 0) {
     try {
       const complex = isComplexReasoning(q);
+      const catMap = new Map();
+      for (let i = 0; i < selected.length; i++) {
+        const r = selected[i], u = outRows[i][2], val = outRows[i][3];
+        const k = r.p + '|' + u;
+        const c = catMap.get(k) || { Kategori: r.p, Satuan: u, Varian: 0, Total: 0 };
+        c.Varian++;
+        c.Total = Math.round((c.Total + val) * 1e4) / 1e4;
+        catMap.set(k, c);
+      }
+      const kategoriSummary = [...catMap.values()];
       const sample = selected.slice(0, complex ? 25 : 15).map((r, i) => ({
         Kategori: r.p, Warna: r.v, Satuan: outRows[i][2], 'Stok akhir': outRows[i][3]
       }));
       const g = await generateText({
-        system: 'Kamu Nova AI, asisten analis inventori dengan penalaran tajam. Buat ringkasan bahasa Indonesia yang natural, langsung, dan akurat HANYA dari angka JSON berikut. Jangan mengarang angka atau menyebut harga bila tidak diberikan. WAJIB sebutkan total keseluruhan dan jika ada 2-4 kategori cocok, sebutkan rincian per kategori. ' +
+        system: 'Kamu Nova AI, asisten analis inventori dengan penalaran tajam. Buat ringkasan bahasa Indonesia yang natural, langsung, dan akurat HANYA dari angka JSON berikut. Jangan mengarang angka atau menyebut harga bila tidak diberikan. WAJIB sebutkan total keseluruhan dan jumlah kategori dari ringkasan_kategori (JANGAN mengira seluruh data hanya berasal dari contoh_baris pertama). Jika ada 2-4 kategori cocok, sebutkan rincian per kategori. ' +
           (complex ? 'Gunakan struktur ringkas: (1) Data fakta per barang, (2) Analisis perbandingan/hitungan, (3) Kesimpulan & prioritas tindakan konkret (stok 0 = habis, 1-5 = menipis).' : 'Jawab padat dalam 2-3 kalimat.') + memBlock,
-        prompt: JSON.stringify({ pertanyaan: q, total: totalText, total_varian: selected.length, data: sample }),
+        prompt: JSON.stringify({ pertanyaan: q, total: totalText, total_varian: selected.length, total_kategori: kategoriSummary.length, ringkasan_kategori: kategoriSummary.slice(0, 40), contoh_baris: sample }),
         modelId: req.modelId,
         thinking: complex ? (req.thinking || 'medium') : (req.thinking || 'low'),
         maxOutputTokens: complex ? 2048 : 1024
