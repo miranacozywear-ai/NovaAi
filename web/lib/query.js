@@ -433,7 +433,11 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
   }
 
   const tokens = tokenize(q);
-  const dataset = detectDataset(tokens, q, req.dataset);
+  let dataset = detectDataset(tokens, q, req.dataset);
+  const explicitAll = /\b(?:semua\s+(?:stok|barang|data|gudang|db|database)|seluruh\s+(?:stok|barang|gudang)|semuanya|gabung(?:an)?|pakaian\s+dan\s+bahan)\b/i.test(q);
+  if (dataset === 'all' && !explicitAll && (req.previousDataset === 'legging' || req.previousDataset === 'supplies')) {
+    dataset = req.previousDataset;
+  }
   const pool = dataset === 'legging'
     ? catalog.legging.rows
     : dataset === 'supplies'
@@ -716,13 +720,15 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       cur.total = Math.round((cur.total + val) * 1e4) / 1e4;
       grpMap.set(k, cur);
     }
-    const grpRows = [...grpMap.values()]
-      .sort((a, b) => b.total - a.total)
-      .map(g => [g.p, g.u, g.count, g.total]);
+    const sortByTotal = /\b(?:terbanyak|terbesar|tertinggi|paling\s+banyak|urut(?:kan)?\s+(?:dari\s+)?(?:terbanyak|terbesar|stok))\b/i.test(q);
+    const grpList = [...grpMap.values()];
+    if (sortByTotal) grpList.sort((a, b) => b.total - a.total);
+    const grpRows = grpList.map(g => [g.p, g.u, g.count, g.total]);
     const totalText = summarizeByUnit(selected, convertTo);
     const summary = grpRows.length + ' kategori (' + selected.length + ' varian) · Total ' + totalText + '.';
     return {
       ...baseMeta,
+      dataset,
       title: 'Total stok per kategori',
       summary,
       narrative: summary,
@@ -771,7 +777,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
         prompt: JSON.stringify({ pertanyaan: q, total: totalText, total_varian: selected.length, data: sample }),
         modelId: req.modelId,
         thinking: complex ? (req.thinking || 'medium') : (req.thinking || 'low'),
-        maxOutputTokens: complex ? 1024 : 512
+        maxOutputTokens: complex ? 2048 : 1024
       }, env, fetchImpl);
       narrative = g.text;
       modelUsed = g.model;
@@ -784,6 +790,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
   const ms = Date.now() - t0;
   return {
     ...baseMeta,
+    dataset,
     title,
     summary: serverSummary,
     narrative,

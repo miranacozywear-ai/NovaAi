@@ -3982,6 +3982,7 @@
       operatorSubmit({question:q});return;
     }
     const payload={question:q,useAI:isGeminiMode(),pendingId:s.pendingId||''};
+    if(s.lastResult&&s.lastResult.dataset)payload.previousDataset=s.lastResult.dataset;
     if(s.attachmentContext&&isGeminiMode()){
       payload.cached353=true;
       payload.ref353=s.fileRef353||'';

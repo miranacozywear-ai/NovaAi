@@ -61,7 +61,7 @@ async function mintLiveToken({ voice = 'Aoede', owner = false } = {}, env = proc
   if (!key) throw new Error('GEMINI_API_KEY belum diisi di Vercel Environment Variables.');
   const allowed = TTS_VOICES.map(v => v.id);
   const safeVoice = allowed.includes(String(voice || '')) ? String(voice) : 'Aoede';
-  const modelId = cleanModelId(env.GEMINI_LIVE_MODEL || 'gemini-live-1');
+  const modelId = cleanModelId(env.GEMINI_LIVE_MODEL || 'gemini-4-live');
   const now = Date.now();
   const expireTime = new Date(now + 30 * 60 * 1000).toISOString();
   const newSessionExpireTime = new Date(now + 2 * 60 * 1000).toISOString();
@@ -82,7 +82,7 @@ async function mintLiveToken({ voice = 'Aoede', owner = false } = {}, env = proc
     let parsed = null;
     try { parsed = JSON.parse(text); } catch (e) {}
     if (resp.ok && parsed && parsed.name) {
-      const fbModel = modelId === 'gemini-4-live' ? '' : 'models/gemini-4-live';
+      const fbModel = modelId === 'gemini-live-1' ? 'models/gemini-4-live' : 'models/gemini-live-1';
       return {
         token: String(parsed.name).trim(),
         model: 'models/' + modelId,
