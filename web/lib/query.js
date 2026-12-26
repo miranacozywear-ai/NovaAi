@@ -344,6 +344,7 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       return { ...baseMeta, title: 'Nova AI', summary: 'Aktifkan mode AI Gemini untuk obrolan umum dan latihan soal.', headers: [], rows: [], totalRows: 0, general: true, routeMode: 'Vercel API · lokal' };
     }
     const complex = isPsikotes || isComplexReasoning(q);
+    // Keep systemInstruction 100% static so Gemini implicit KV prefix cache hits consistently.
     const sysPrompt = isPsikotes
       ? 'Kamu adalah Nova AI, tutor ahli psikotes, TPA/TIU, logika analitis, deret angka/huruf, silogisme, verbal, dan matematika dalam bahasa Indonesia. ' +
         'ATURAN WAJIB: (1) Bedah pola/rumus/premis soal secara langkah demi langkah dan verifikasi ulang semua hitunganmu sebelum menyimpulkan. ' +
@@ -353,10 +354,19 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       : 'Kamu adalah Nova AI, asisten pribadi cerdas dengan penalaran logis tajam dalam bahasa Indonesia. ' +
         (voiceMode
           ? (complex ? 'Pecah masalah langkah demi langkah secara ringkas, beri alasan logis yang konkret dan saran paling tepat dalam 3-4 kalimat padat.' : 'Jawab langsung dalam 1-2 kalimat singkat tanpa menawarkan menu atau bertanya "ada yang bisa dibantu?".')
-          : 'Jawab pertanyaan bebas, diskusi, penulisan, ide, atau analisis secara jelas, terstruktur, dan natural. Jangan mengaku membaca atau mengubah stok Google Sheets jika tidak ditanya soal stok.') + memBlock;
+          : 'Jawab pertanyaan bebas, diskusi, penulisan, ide, atau analisis secara jelas, terstruktur, dan natural. Jangan mengaku membaca atau mengubah stok Google Sheets jika tidak ditanya soal stok.');
+    const histRaw = Array.isArray(req.recentHistory) ? req.recentHistory.slice(-4) : [];
+    const histLines = histRaw
+      .filter(h => h && typeof h.text === 'string' && h.text.trim())
+      .map(h => (h.role === 'user' ? 'Pengguna: ' : 'Nova AI: ') + h.text.replace(/\s+/g, ' ').trim().slice(0, 240));
+    const userPrompt = [
+      memNote ? ('Catatan preferensi pengguna:\n' + memNote) : '',
+      histLines.length ? ('Konteks singkat percakapan terakhir:\n' + histLines.join('\n')) : '',
+      histLines.length || memNote ? ('Pertanyaan terbaru:\n' + q) : q
+    ].filter(Boolean).join('\n\n');
     const g = await generateText({
       system: sysPrompt,
-      prompt: q,
+      prompt: userPrompt,
       modelId: req.modelId,
       thinking: isPsikotes ? 'high' : (complex ? (req.thinking || 'medium') : (req.thinking || 'low')),
       maxOutputTokens: isPsikotes ? 2500 : (complex ? 1536 : 1024)
@@ -788,8 +798,8 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       }));
       const g = await generateText({
         system: 'Kamu Nova AI, asisten analis inventori dengan penalaran tajam. Buat ringkasan bahasa Indonesia yang natural, langsung, dan akurat HANYA dari angka JSON berikut. Jangan mengarang angka atau menyebut harga bila tidak diberikan. WAJIB sebutkan total keseluruhan dan jumlah kategori dari ringkasan_kategori (JANGAN mengira seluruh data hanya berasal dari contoh_baris pertama). Jika ada 2-4 kategori cocok, sebutkan rincian per kategori. ' +
-          (complex ? 'Gunakan struktur ringkas: (1) Data fakta per barang, (2) Analisis perbandingan/hitungan, (3) Kesimpulan & prioritas tindakan konkret (stok 0 = habis, 1-5 = menipis).' : 'Jawab padat dalam 2-3 kalimat.') + memBlock,
-        prompt: JSON.stringify({ pertanyaan: q, total: totalText, total_varian: selected.length, total_kategori: kategoriSummary.length, ringkasan_kategori: kategoriSummary.slice(0, 40), contoh_baris: sample }),
+          (complex ? 'Gunakan struktur ringkas: (1) Data fakta per barang, (2) Analisis perbandingan/hitungan, (3) Kesimpulan & prioritas tindakan konkret (stok 0 = habis, 1-5 = menipis).' : 'Jawab padat dalam 2-3 kalimat.'),
+        prompt: JSON.stringify({ pertanyaan: q, total: totalText, total_varian: selected.length, total_kategori: kategoriSummary.length, ringkasan_kategori: kategoriSummary.slice(0, 40), contoh_baris: sample, ...(memNote ? { catatan_toko: memNote } : {}) }),
         modelId: req.modelId,
         thinking: complex ? (req.thinking || 'medium') : (req.thinking || 'low'),
         maxOutputTokens: complex ? 2048 : 1024
