@@ -6280,8 +6280,12 @@
     const isZ=/zandila/i.test(String(location.hostname||''));
     if(!isZ)return;
     document.title='Zandila AI';
-    document.querySelectorAll('link[rel*="icon"]').forEach(el=>{el.href='./favicon.png?v=3';el.type='image/png';});
-    document.querySelectorAll('.side-brand,.header-brand').forEach(el=>{if(el.textContent.trim()==='Nova AI')el.textContent='Zandila AI';});
+    document.querySelectorAll('link[rel*="icon"]').forEach(el=>{el.href='./zandila-logo.png?v=1';el.type='image/png';});
+    document.querySelectorAll('.side-brand,.header-brand').forEach(el=>{
+      if(el.textContent.trim()==='Nova AI'){
+        el.innerHTML='<img src="./zandila-logo.png?v=1" alt="Zandila AI" style="height:26px;width:auto;vertical-align:middle;border-radius:6px;margin-right:6px;">Zandila AI';
+      }
+    });
     const mm=$('mobileModelBtn');if(mm){const st=mm.querySelector('strong');if(st)st.textContent='Zandila AI';}
     const wt=document.querySelector('#welcome h1');if(wt&&/Nova AI/i.test(wt.textContent))wt.textContent=wt.textContent.replace(/Nova AI/gi,'Zandila AI');
     const ac=$('aboutCreator');if(ac){const sp=ac.querySelector('span:last-child');if(sp)sp.textContent='Tentang Zandila AI';}
