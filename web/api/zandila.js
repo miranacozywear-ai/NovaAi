@@ -25,8 +25,110 @@ const ALLOWED_FNS = new Set([
 
 const PSIKOTES_RE = /\b(?:psikotes|psikotest|deret\s+angka|deret\s+huruf|deret|silogisme|analogi|sinonim|antonim|figural|spasial|tiu|tpa|cpns|bumn|snbt|utbk|latihan\s+soal|kerjakan\s+soal|pecahkan\s+soal|jawab\s+soal|soal\s+logika|soal\s+matematika|soal\s+hitung|hitung(?:lah|kan)?|berapakah\s+angka|angka\s+selanjutnya|pola\s+bilangan|peluang|persamaan|akar\s+kuadrat|logaritma|premis|kesimpulan|pilihan\s+ganda)\b/i;
 const COMPLEX_RE = /\b(?:banding(?:kan)?|perbandingan|lebih\s+baik|prioritas|strategi|analisis|analisa|hitung(?:kan)?|selisih|kenapa|mengapa|bagaimana|solusi|rekomendasi|saran|mana\s+yang|duluan|prediksi|rencana|evaluasi|kesimpulan|kode|coding|program|arsitektur|debug|refactor|jelaskan|bedah)\b/i;
+const VISUAL_QUIZ_RE = /\b(?:format\s+gambar|soal\s+gambar|psikotes\w*\s+gambar|tes\s+gambar|figural|pola\s+gambar|bentuk\s+gambar|versi\s+gambar|pakai\s+gambar|pake\s+gambar|bergambar)\b/i;
+const GIVE_QUIZ_RE = /\b(?:(?:kasih|beri(?:kan)?|buat(?:kan)?|bikinin|bikin|minta|mau|coba|latihan|tes|kuis|contoh)\s+(?:\d+\s+)?(?:soal\s+)?(?:psikotes|psikotest|tiu|tpa|logika|deret|figural)|^(?:soal\s+psikotes\w*|kuis\s+psikotes\w*|latihan\s+psikotes\w*)$)\b/i;
+const WEB_SEARCH_RE = /\b(?:cari(?:kan)?\s+(?:di\s+)?(?:google|web|internet)|berita|terbaru|hari\s+ini|sekarang|tahun\s+202[56]|cuaca|kurs|harga\s+(?:emas|saham|btc|bitcoin|iphone|hp|laptop|mobil|motor)|jadwal|skor|klasemen|pemenang|siapa\s+(?:presiden|menteri|gubernur|ceo|juara)|info\s+web|website|situs|link\s+resmi|referensi\s+web)\b/i;
 const BINARY_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'application/pdf']);
 const TEXT_MIMES = new Set(['text/plain', 'text/csv', 'text/markdown', 'application/json', 'text/html', 'application/xml', 'text/xml']);
+
+function sanitizeSvg(raw) {
+  const s = String(raw || '').trim();
+  const m = s.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!m) return '';
+  return m[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '');
+}
+
+function parseJsonBlock(text) {
+  const s = String(text || '').trim();
+  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const raw = fenced ? fenced[1].trim() : s;
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return null;
+  try { return JSON.parse(raw.slice(start, end + 1)); } catch (e) { return null; }
+}
+
+function fallbackVisualQuiz() {
+  const wrap = inner => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">' + inner + '</svg>';
+  const dot = (cx, cy) => '<circle cx="' + cx + '" cy="' + cy + '" r="4.5" fill="currentColor" stroke="none"/>';
+  return {
+    type: 'visual',
+    intro: 'Ini 4 soal psikotes figural (pola gambar). Klik pilihan A, B, C, atau D yang menurutmu benar:',
+    items: [
+      {
+        title: 'Soal 1 · Rotasi Arah',
+        sequence: [
+          wrap('<path d="M32 48V16M20 28l12-12 12 12"/>'),
+          wrap('<path d="M16 32h32M36 20l12 12-12 12"/>'),
+          wrap('<path d="M32 16v32M20 36l12 12 12-12"/>'),
+          '?'
+        ],
+        options: [
+          { label: 'A', svg: wrap('<path d="M32 48V16M20 28l12-12 12 12"/>') },
+          { label: 'B', svg: wrap('<path d="M16 32h32M36 20l12 12-12 12"/>') },
+          { label: 'C', svg: wrap('<path d="M48 32H16M28 20L16 32l12 12"/>') },
+          { label: 'D', svg: wrap('<path d="M20 44L44 20M28 20h16v16"/>') }
+        ],
+        answer: 'C',
+        explanation: 'Panah berputar 90° searah jarum jam di setiap langkah: Atas → Kanan → Bawah → Kiri (C).'
+      },
+      {
+        title: 'Soal 2 · Penambahan Sisi',
+        sequence: [
+          wrap('<polygon points="32,12 52,48 12,48"/>'),
+          wrap('<polygon points="32,10 54,32 32,54 10,32"/>'),
+          wrap('<polygon points="32,11 52,26 44,50 20,50 12,26"/>'),
+          '?'
+        ],
+        options: [
+          { label: 'A', svg: wrap('<polygon points="32,10 48,16 54,32 48,48 32,54 16,48 10,32 16,16"/>') },
+          { label: 'B', svg: wrap('<polygon points="32,10 51,21 51,43 32,54 13,43 13,21"/>') },
+          { label: 'C', svg: wrap('<rect x="16" y="16" width="32" height="32"/>') },
+          { label: 'D', svg: wrap('<circle cx="32" cy="32" r="20"/>') }
+        ],
+        answer: 'B',
+        explanation: 'Jumlah sisi bangun bertambah +1 tiap langkah: 3 sisi (segitiga) → 4 sisi (belah ketupat) → 5 sisi (segilima) → 6 sisi / segienam (B).'
+      },
+      {
+        title: 'Soal 3 · Deret Titik',
+        sequence: [
+          wrap(dot(18, 18)),
+          wrap(dot(18, 18) + dot(32, 18) + dot(46, 18)),
+          wrap(dot(18, 18) + dot(32, 18) + dot(46, 18) + dot(18, 34) + dot(32, 34)),
+          '?'
+        ],
+        options: [
+          { label: 'A', svg: wrap(dot(18, 18) + dot(32, 18) + dot(46, 18) + dot(18, 34) + dot(32, 34) + dot(46, 34)) },
+          { label: 'B', svg: wrap(dot(18, 16) + dot(32, 16) + dot(46, 16) + dot(18, 32) + dot(32, 32) + dot(46, 32) + dot(18, 48) + dot(32, 48)) },
+          { label: 'C', svg: wrap(dot(18, 16) + dot(32, 16) + dot(46, 16) + dot(18, 32) + dot(32, 32) + dot(46, 32) + dot(18, 48) + dot(32, 48) + dot(46, 48)) },
+          { label: 'D', svg: wrap(dot(18, 16) + dot(32, 16) + dot(46, 16) + dot(18, 32) + dot(32, 32) + dot(46, 32) + dot(18, 48)) }
+        ],
+        answer: 'D',
+        explanation: 'Jumlah titik selalu bertambah +2 (bilangan ganjil): 1 → 3 → 5 → 7 titik (D).'
+      },
+      {
+        title: 'Soal 4 · Pergeseran Titik Sudut',
+        sequence: [
+          wrap('<rect x="12" y="12" width="40" height="40" rx="4"/>' + dot(22, 22)),
+          wrap('<rect x="12" y="12" width="40" height="40" rx="4"/>' + dot(42, 22)),
+          wrap('<rect x="12" y="12" width="40" height="40" rx="4"/>' + dot(42, 42)),
+          '?'
+        ],
+        options: [
+          { label: 'A', svg: wrap('<rect x="12" y="12" width="40" height="40" rx="4"/>' + dot(22, 42)) },
+          { label: 'B', svg: wrap('<rect x="12" y="12" width="40" height="40" rx="4"/>' + dot(22, 22)) },
+          { label: 'C', svg: wrap('<rect x="12" y="12" width="40" height="40" rx="4"/>' + dot(32, 32)) },
+          { label: 'D', svg: wrap('<rect x="12" y="12" width="40" height="40" rx="4"/>' + dot(42, 22)) }
+        ],
+        answer: 'A',
+        explanation: 'Titik di dalam kotak berpindah searah jarum jam ke tiap sudut: Kiri-Atas → Kanan-Atas → Kanan-Bawah → Kiri-Bawah (A).'
+      }
+    ]
+  };
+}
 
 function isCreatorQuestion(q) {
   const s = String(q || '').trim().toLowerCase().replace(/[!?.,]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -161,8 +263,112 @@ async function handlePureChat(reqObj, env, fetchImpl) {
     };
   }
 
-  // Pure AI Text Chat / Psikotes Tutor / Deep Reasoning
+  // Pure AI Text Chat / Interactive Psikotes (Text & Visual SVG) / Google Search Grounding
+  const histCombined = histLines.join(' ');
+  const histHasQuiz = /\b(?:psikotes|psikotest|soal|kuis|deret|figural)\b/i.test(histCombined);
+  const wantsVisualQuiz = !voiceMode && (VISUAL_QUIZ_RE.test(q) || (/^(?:format\s+)?gambar(?:\s+dong|\s+aja|\s+ya)?$/i.test(q) && histHasQuiz));
+  const wantsTextQuiz = !voiceMode && !wantsVisualQuiz && GIVE_QUIZ_RE.test(q) && q.length < 120;
+
+  if (wantsVisualQuiz) {
+    let quiz = null;
+    try {
+      const vg = await generateText({
+        system: 'Kamu generator soal psikotes FIGURAL (pola gambar) berbahasa Indonesia. Balas HANYA dengan JSON valid tanpa teks lain di luar JSON.\n' +
+          'Format JSON wajib:\n' +
+          '{"intro":"Ini 4 soal gambar figural, klik pilihan yang menurutmu benar.","items":[{"title":"Soal 1 · Nama Pola","sequence":["<svg viewBox=\\"0 0 64 64\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"3.2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\">...</svg>","<svg ...>...</svg>","<svg ...>...</svg>","?"],"options":[{"label":"A","svg":"<svg ...>...</svg>"},{"label":"B","svg":"..."},{"label":"C","svg":"..."},{"label":"D","svg":"..."}],"answer":"C","explanation":"Penjelasan pola singkat dan jelas."}]}\n' +
+          'ATURAN KETAT: Buat tepat 4 soal beragam (rotasi panah/bentuk, penambahan sisi poligon, deret titik, pergeseran posisi di dalam kotak). Semua SVG wajib memakai viewBox="0 0 64 64", stroke="currentColor" (atau fill="currentColor" untuk titik), tanpa warna hardcoded, tanpa tag <text>, dan pastikan pola 100% konsisten dengan kunci jawaban.',
+        prompt: 'Buatkan 4 soal psikotes figural (pola gambar) baru yang rapi dan bervariasi. Permintaan pengguna: ' + q,
+        modelId: reqObj.modelId,
+        thinking: 'medium',
+        maxOutputTokens: 6144
+      }, env, fetchImpl);
+      const parsed = parseJsonBlock(vg.text);
+      if (parsed && Array.isArray(parsed.items) && parsed.items.length >= 2) {
+        const cleanItems = parsed.items.slice(0, 5).map((it, idx) => {
+          const seq = Array.isArray(it.sequence) ? it.sequence.map(s => String(s).trim() === '?' ? '?' : sanitizeSvg(s)).filter(Boolean) : [];
+          const opts = Array.isArray(it.options) ? it.options.slice(0, 4).map((o, oi) => ({
+            label: String(o.label || ['A', 'B', 'C', 'D'][oi]),
+            svg: sanitizeSvg(o.svg)
+          })).filter(o => o.svg) : [];
+          if (seq.length < 3 || opts.length < 4) return null;
+          return {
+            title: String(it.title || ('Soal ' + (idx + 1))),
+            sequence: seq,
+            options: opts,
+            answer: String(it.answer || 'A').trim().toUpperCase().slice(0, 1),
+            explanation: String(it.explanation || '').trim()
+          };
+        }).filter(Boolean);
+        if (cleanItems.length >= 2) {
+          quiz = { type: 'visual', intro: String(parsed.intro || 'Ini 4 soal gambar figural, klik pilihan yang menurutmu benar.'), items: cleanItems };
+        }
+      }
+    } catch (e) {}
+    if (!quiz) quiz = fallbackVisualQuiz();
+    return {
+      ...baseMeta,
+      general: true,
+      title: 'Latihan Psikotes Gambar · Nova AI',
+      summary: quiz.intro,
+      narrative: quiz.intro,
+      interactiveQuiz: quiz,
+      headers: [],
+      rows: [],
+      totalRows: 0,
+      routeMode: 'Nova AI · Psikotes Gambar (' + (Date.now() - t0) + ' ms)',
+      source: 'Latihan Psikotes Figural · Nova AI'
+    };
+  }
+
+  if (wantsTextQuiz) {
+    try {
+      const tg = await generateText({
+        system: 'Kamu generator kuis psikotes interaktif berbahasa Indonesia. Balas HANYA dengan JSON valid tanpa teks lain di luar JSON.\n' +
+          'Format JSON wajib:\n' +
+          '{"intro":"Ini latihan psikotes umum. Pilih jawabanmu di tiap soal.","items":[{"category":"Deret Angka","question":"Lanjutkan deret: 2, 4, 8, 14, 22, ...","options":["34","32","30","36"],"answerIndex":1,"explanation":"Selisih bertambah +2 tiap langkah: +2, +4, +6, +8, lalu +10 -> 22 + 10 = 32."}]}\n' +
+          'ATURAN KETAT: Buat tepat 7 soal bervariasi (Deret Angka, Sinonim, Antonim, Analogi, Hitungan Cepat, Silogisme, Logika Analitis). Verifikasi ulang semua hitungan sebelum menentukan answerIndex (0..3).',
+        prompt: 'Buatkan 7 soal psikotes latihan baru sesuai permintaan: ' + q,
+        modelId: reqObj.modelId,
+        thinking: 'high',
+        maxOutputTokens: 6144
+      }, env, fetchImpl);
+      const parsed = parseJsonBlock(tg.text);
+      if (parsed && Array.isArray(parsed.items) && parsed.items.length >= 3) {
+        const cleanItems = parsed.items.slice(0, 10).map(it => {
+          const opts = Array.isArray(it.options) ? it.options.map(x => String(x || '').trim()).filter(Boolean).slice(0, 4) : [];
+          const ans = Number(it.answerIndex);
+          if (!it.question || opts.length < 2 || !Number.isInteger(ans) || ans < 0 || ans >= opts.length) return null;
+          return {
+            category: String(it.category || 'Psikotes').trim(),
+            question: String(it.question).trim(),
+            options: opts,
+            answerIndex: ans,
+            explanation: String(it.explanation || '').trim()
+          };
+        }).filter(Boolean);
+        if (cleanItems.length >= 3) {
+          const intro = String(parsed.intro || 'Ini latihan psikotes umum. Pilih jawabanmu di tiap soal.');
+          return {
+            ...baseMeta,
+            general: true,
+            title: 'Kuis Psikotes Interaktif · Nova AI',
+            summary: intro,
+            narrative: intro,
+            interactiveQuiz: { type: 'text', intro, items: cleanItems },
+            headers: [],
+            rows: [],
+            totalRows: 0,
+            routeMode: 'Nova AI · ' + tg.model + ' (' + (Date.now() - t0) + ' ms)',
+            source: 'Kuis & Kartu Flash · Nova AI',
+            explain: { models: tg.attempts, ms: Date.now() - t0, engine: 'nova-ai' }
+          };
+        }
+      }
+    } catch (e) {}
+  }
+
   const isPsikotes = PSIKOTES_RE.test(q);
+  const wantsWebSearch = !isPsikotes && WEB_SEARCH_RE.test(q);
   const complex = isPsikotes || COMPLEX_RE.test(q);
   // Keep systemInstruction 100% static so Gemini implicit KV prefix cache hits consistently.
   const sysPrompt = isPsikotes
@@ -174,7 +380,7 @@ async function handlePureChat(reqObj, env, fetchImpl) {
     : 'Kamu adalah Nova AI, asisten AI pribadi yang cerdas, modern, dan memiliki penalaran logis tajam dalam bahasa Indonesia. ' +
       (voiceMode
         ? (complex ? 'Pecah masalah langkah demi langkah secara ringkas, beri alasan logis yang konkret dan saran paling tepat dalam 3-4 kalimat padat.' : 'Jawab langsung dalam 1-2 kalimat singkat yang natural tanpa menawarkan daftar menu.')
-        : 'Pahami maksud pertanyaan dan konteks percakapan sebelumnya dengan tajam. Bantu pengguna untuk diskusi, analisis, penulisan, coding, ide, belajar, maupun pemecahan masalah secara jelas, terstruktur, dan langsung ke inti.');
+        : 'Pahami maksud pertanyaan dan konteks percakapan sebelumnya dengan tajam. Bantu pengguna untuk diskusi, analisis, penulisan, coding, ide, belajar, maupun pemecahan masalah secara jelas, terstruktur, dan langsung ke inti. Jika informasi berasal dari pencarian web Google, sajikan ringkasan fakta terbaru dengan rapi dan akurat.');
 
   const userPrompt = [
     memNote ? ('Catatan preferensi pengguna:\n' + memNote) : '',
@@ -187,7 +393,8 @@ async function handlePureChat(reqObj, env, fetchImpl) {
     prompt: userPrompt,
     modelId: reqObj.modelId,
     thinking: isPsikotes ? 'high' : (complex ? (reqObj.thinking || 'medium') : (reqObj.thinking || 'low')),
-    maxOutputTokens: isPsikotes ? 8192 : (complex ? 6144 : 4096)
+    maxOutputTokens: isPsikotes ? 8192 : (complex ? 6144 : 4096),
+    useSearch: wantsWebSearch
   }, env, fetchImpl);
 
   return {
@@ -196,11 +403,12 @@ async function handlePureChat(reqObj, env, fetchImpl) {
     title: isPsikotes ? 'Pembahasan Soal · Nova AI' : 'Nova AI',
     summary: g.text,
     narrative: g.text,
+    webLinks: Array.isArray(g.webLinks) && g.webLinks.length ? g.webLinks : undefined,
     headers: [],
     rows: [],
     totalRows: 0,
-    routeMode: 'Nova AI · ' + g.model + ' (' + (Date.now() - t0) + ' ms)',
-    source: isPsikotes ? 'Tutor Psikotes & Penalaran · Nova AI' : 'Nova AI · Gemini',
+    routeMode: 'Nova AI · ' + g.model + (wantsWebSearch ? ' · Google Search' : '') + ' (' + (Date.now() - t0) + ' ms)',
+    source: isPsikotes ? 'Tutor Psikotes & Penalaran · Nova AI' : (wantsWebSearch ? 'Pencarian Web Google · Nova AI' : 'Nova AI · Gemini'),
     explain: { models: g.attempts, ms: Date.now() - t0, engine: 'nova-ai' }
   };
 }

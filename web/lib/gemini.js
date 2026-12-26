@@ -131,7 +131,7 @@ async function synthesizeTts({ text = '', voice = 'Aoede' } = {}, env = process.
   };
 }
 
-async function generateText({ system, prompt, modelId = '', thinking = 'medium', deep = false, maxOutputTokens = 2048 } = {}, env = process.env, fetchImpl = fetch) {
+async function generateText({ system, prompt, modelId = '', thinking = 'medium', deep = false, maxOutputTokens = 2048, useSearch = false } = {}, env = process.env, fetchImpl = fetch) {
   const key = getApiKey(env);
   if (!key) throw new Error('GEMINI_API_KEY belum diisi di Vercel Environment Variables.');
   const chain = buildModelChain(modelId, deep, env);
@@ -147,21 +147,43 @@ async function generateText({ system, prompt, modelId = '', thinking = 'medium',
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: genCfg
     };
+    if (useSearch) payload.tools = [{ googleSearch: {} }];
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(id) + ':generateContent';
     try {
-      const resp = await fetchImpl(url, {
+      let resp = await fetchImpl(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(payload)
       });
+      if (!resp.ok && useSearch && resp.status === 400) {
+        delete payload.tools;
+        resp = await fetchImpl(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+          body: JSON.stringify(payload)
+        });
+      }
       const json = await resp.json().catch(() => ({}));
       const ms = Date.now() - t0;
       if (resp.ok) {
-        const parts = json.candidates?.[0]?.content?.parts || [];
+        const cand = json.candidates?.[0] || {};
+        const parts = cand.content?.parts || [];
         const text = parts.filter(p => p && !p.thought && typeof p.text === 'string').map(p => p.text).join('').trim();
+        const rawChunks = cand.groundingMetadata?.groundingChunks || [];
+        const seenUrls = new Set();
+        const webLinks = [];
+        for (const ch of rawChunks) {
+          const u = String(ch?.web?.uri || '').trim();
+          const ttl = String(ch?.web?.title || '').trim();
+          if (u && /^https?:\/\//i.test(u) && !seenUrls.has(u)) {
+            seenUrls.add(u);
+            webLinks.push({ title: ttl || u.replace(/^https?:\/\/(?:www\.)?/i, '').slice(0, 42), url: u });
+            if (webLinks.length >= 6) break;
+          }
+        }
         if (text) {
-          attempts.push({ id, thinking, stage: 'vercel-gemini', ms, ok: true });
-          return { text, model: id, attempts };
+          attempts.push({ id, thinking, stage: 'vercel-gemini', ms, ok: true, search: Boolean(useSearch) });
+          return { text, model: id, attempts, webLinks };
         }
       }
       const status = resp.status;

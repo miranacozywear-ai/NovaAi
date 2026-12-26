@@ -1240,6 +1240,85 @@
       font-size: 12.5px; font-weight: 500; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
     }
 
+    /* Interactive Psikotes Quiz, Flashcards & Visual Figural Cards */
+    .nova-quiz {
+      margin: 12px 0; padding: 16px; border-radius: 16px;
+      border: 1px solid var(--border-strong); background: var(--surface-solid);
+      box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
+    }
+    html[data-theme="dark"] .nova-quiz { background: rgba(20, 22, 36, 0.92); }
+    .nq-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+    .nq-tabs { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--surface-soft); border: 1px solid var(--border); }
+    .nq-tab { border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; padding: 5px 12px; border-radius: 8px; cursor: pointer; font-family: inherit; }
+    .nq-tab.active { background: var(--surface-solid); color: var(--ink); box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+    .nq-score { font-size: 12px; font-weight: 600; color: var(--accent); padding: 4px 10px; border-radius: 999px; background: var(--hover); }
+    .nq-cat { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px; }
+    .nq-q { font-size: 15.5px; font-weight: 650; color: var(--ink); line-height: 1.45; margin-bottom: 12px; }
+    .nq-opts { display: flex; flex-direction: column; gap: 8px; }
+    .nq-opt {
+      display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+      padding: 11px 14px; border-radius: 12px; border: 1px solid var(--border-strong);
+      background: var(--surface-soft); color: var(--ink); font-size: 14px; font-family: inherit;
+      cursor: pointer; transition: border-color 0.15s, background 0.15s, transform 0.1s;
+    }
+    .nq-opt:hover:not(:disabled) { border-color: var(--accent); background: var(--hover); }
+    .nq-opt .nq-dot { width: 16px; height: 16px; border-radius: 50%; border: 1.8px solid var(--muted); flex-shrink: 0; display: inline-grid; place-items: center; }
+    .nq-opt.correct { border-color: #16a34a; background: rgba(22, 163, 74, 0.13); color: var(--ink); }
+    .nq-opt.correct .nq-dot { border-color: #16a34a; background: #16a34a; }
+    .nq-opt.wrong { border-color: #ef4444; background: rgba(239, 68, 68, 0.13); color: var(--ink); }
+    .nq-opt.wrong .nq-dot { border-color: #ef4444; background: #ef4444; }
+    .nq-exp { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--hover); border-left: 3px solid var(--accent); font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+    .nq-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    .nq-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .nq-pill { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface-soft); color: var(--ink-2); font-size: 12px; font-weight: 600; cursor: pointer; font-family: inherit; }
+    .nq-pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .nq-pill.ok { border-color: #16a34a; color: #16a34a; }
+    .nq-pill.bad { border-color: #ef4444; color: #ef4444; }
+    .nq-next { border: 1px solid var(--border-strong); background: var(--surface-soft); color: var(--ink); padding: 6px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit; }
+    .nq-next:hover { border-color: var(--accent); background: var(--hover); }
+    .nq-flash {
+      min-height: 150px; padding: 20px; border-radius: 14px; border: 1px dashed var(--border-strong);
+      background: var(--surface-soft); display: flex; flex-direction: column; justify-content: center; gap: 8px;
+      cursor: pointer; text-align: center; transition: border-color 0.15s;
+    }
+    .nq-flash:hover { border-color: var(--accent); }
+    .nq-flash-hint { font-size: 11.5px; color: var(--muted); }
+
+    /* Visual Figural Psikotes Cards */
+    .nova-vquiz { display: flex; flex-direction: column; gap: 16px; margin: 12px 0; }
+    .nvq-card { padding: 14px; border-radius: 16px; border: 1px solid var(--border-strong); background: var(--surface-solid); }
+    html[data-theme="dark"] .nvq-card { background: rgba(20, 22, 36, 0.92); }
+    .nvq-title { font-size: 13.5px; font-weight: 700; color: var(--ink); margin-bottom: 10px; }
+    .nvq-seq { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .nvq-box {
+      width: 64px; height: 64px; border-radius: 12px; border: 1px solid var(--border-strong);
+      background: var(--surface-soft); color: var(--ink); display: inline-grid; place-items: center;
+      font-size: 24px; font-weight: 700;
+    }
+    .nvq-box svg { width: 46px; height: 46px; display: block; }
+    .nvq-opts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .nvq-opt {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px 6px 8px;
+      border-radius: 12px; border: 1px solid var(--border-strong); background: var(--surface-soft);
+      color: var(--ink); cursor: pointer; font-family: inherit; transition: border-color 0.15s, background 0.15s;
+    }
+    .nvq-opt:hover:not(:disabled) { border-color: var(--accent); background: var(--hover); }
+    .nvq-opt span { font-size: 12.5px; font-weight: 700; color: var(--muted); }
+    .nvq-opt svg { width: 44px; height: 44px; display: block; }
+    .nvq-opt.correct { border-color: #16a34a; background: rgba(22, 163, 74, 0.16); }
+    .nvq-opt.wrong { border-color: #ef4444; background: rgba(239, 68, 68, 0.16); }
+
+    /* Web Search Grounding Links in Chat */
+    .nova-weblinks { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+    .nova-weblink {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
+      border: 1px solid var(--border-strong); background: var(--surface-soft); color: var(--accent);
+      font-size: 12.5px; font-weight: 600; text-decoration: none; max-width: 100%;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .nova-weblink:hover { background: var(--hover); border-color: var(--accent); }
+    .nova-weblink span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+
     @media (max-width: 900px) {
       .sidebar {
         position: fixed; top: 0; bottom: 0; left: 0; width: 276px !important; max-width: 85vw;
@@ -4150,6 +4229,132 @@
     return parts.filter(s=>!/barang keluar tidak selalu penjualan|barang keluar termasuk mutasi|jumlah baris bukan jumlah nota unik|nilai kodi dan nominal dibaca|dasar estimasi|retur dan koreksi|proyeksi tidak menetapkan|tambahan per varian|rencana divalidasi lokal|ringkasan narasi menggunakan|baris template tanpa transaksi diabaikan/i.test(s)).join(' ');
   }
 
+  function renderWebLinks(parent,links){
+    const wrap=add(parent,'div',undefined,'nova-weblinks');
+    links.slice(0,6).forEach(l=>{
+      if(!l||!l.url||!/^https?:\/\//i.test(l.url))return;
+      const a=document.createElement('a');
+      a.className='nova-weblink';
+      a.href=l.url;a.target='_blank';a.rel='noopener noreferrer';
+      const s=document.createElement('span');s.textContent=l.title||l.url;
+      a.appendChild(s);
+      a.appendChild(document.createTextNode(' ↗'));
+      wrap.appendChild(a);
+    });
+  }
+
+  function renderInteractiveQuiz(parent,quiz){
+    const items=Array.isArray(quiz?.items)?quiz.items:[];
+    if(!items.length)return;
+    if(quiz.type==='visual'){
+      const wrap=add(parent,'div',undefined,'nova-vquiz');
+      items.forEach((it,idx)=>{
+        const card=add(wrap,'div',undefined,'nvq-card');
+        add(card,'div',it.title||('Soal '+(idx+1)),'nvq-title');
+        const seq=add(card,'div',undefined,'nvq-seq');
+        (it.sequence||[]).forEach(item=>{
+          const box=add(seq,'div',undefined,'nvq-box');
+          if(item==='?')box.textContent='?';
+          else box.innerHTML=item;
+        });
+        const optsWrap=add(card,'div',undefined,'nvq-opts');
+        const exp=add(card,'div','','nq-exp');exp.hidden=true;
+        const btns=[];
+        (it.options||[]).forEach(opt=>{
+          const b=document.createElement('button');b.type='button';b.className='nvq-opt';
+          const lbl=document.createElement('span');lbl.textContent=opt.label||'';
+          const svgHost=document.createElement('div');svgHost.innerHTML=opt.svg||'';
+          b.appendChild(lbl);b.appendChild(svgHost);
+          b.onclick=()=>{
+            btns.forEach(x=>{x.disabled=true;if(x.dataset.lbl===it.answer)x.classList.add('correct');});
+            const ok=opt.label===it.answer;
+            b.classList.add(ok?'correct':'wrong');
+            exp.textContent=(ok?'Benar! ':'Kurang tepat — jawaban benar: '+it.answer+'. ')+(it.explanation||'');
+            exp.hidden=false;
+          };
+          b.dataset.lbl=opt.label||'';
+          btns.push(b);
+          optsWrap.appendChild(b);
+        });
+      });
+      return;
+    }
+
+    // Interactive Text Quiz + Flashcards (Kuis | Kartu Flash)
+    const box=add(parent,'div',undefined,'nova-quiz');
+    const head=add(box,'div',undefined,'nq-head');
+    const tabs=add(head,'div',undefined,'nq-tabs');
+    const tQuiz=add(tabs,'button','Kuis','nq-tab active');tQuiz.type='button';
+    const tFlash=add(tabs,'button','Kartu Flash','nq-tab');tFlash.type='button';
+    const scoreEl=add(head,'span','Skor: 0/'+items.length,'nq-score');
+    const body=add(box,'div');
+    const foot=add(box,'div',undefined,'nq-foot');
+    const pills=add(foot,'div',undefined,'nq-pills');
+    const nextBtn=add(foot,'button','Berikutnya','nq-next');nextBtn.type='button';
+
+    let mode='quiz',idx=0,flipped=false;
+    const answers=new Array(items.length).fill(null);
+
+    function updateScore(){
+      let ok=0;
+      answers.forEach((a,i)=>{if(a!==null&&a===items[i].answerIndex)ok++;});
+      scoreEl.textContent='Skor: '+ok+'/'+items.length;
+    }
+    function draw(){
+      tQuiz.classList.toggle('active',mode==='quiz');
+      tFlash.classList.toggle('active',mode==='flash');
+      body.replaceChildren();
+      pills.replaceChildren();
+      const it=items[idx];
+      if(mode==='quiz'){
+        if(it.category)add(body,'div',it.category,'nq-cat');
+        add(body,'div',it.question,'nq-q');
+        const opts=add(body,'div',undefined,'nq-opts');
+        const picked=answers[idx];
+        (it.options||[]).forEach((txt,oi)=>{
+          const b=document.createElement('button');b.type='button';b.className='nq-opt';
+          const dot=document.createElement('span');dot.className='nq-dot';
+          const label=document.createElement('span');label.textContent=txt;
+          b.appendChild(dot);b.appendChild(label);
+          if(picked!==null){
+            b.disabled=true;
+            if(oi===it.answerIndex)b.classList.add('correct');
+            else if(oi===picked)b.classList.add('wrong');
+          }
+          b.onclick=()=>{if(answers[idx]!==null)return;answers[idx]=oi;updateScore();draw();};
+          opts.appendChild(b);
+        });
+        if(picked!==null&&it.explanation){
+          const ok=picked===it.answerIndex;
+          add(body,'div',(ok?'Benar! ':'Jawaban benar: '+it.options[it.answerIndex]+'. ')+it.explanation,'nq-exp');
+        }
+      }else{
+        const fc=add(body,'div',undefined,'nq-flash');
+        if(it.category)add(fc,'div',it.category,'nq-cat');
+        if(!flipped){
+          add(fc,'div',it.question,'nq-q');
+          add(fc,'div','Ketuk kartu untuk melihat jawaban & pola','nq-flash-hint');
+        }else{
+          add(fc,'div','Jawaban: '+it.options[it.answerIndex],'nq-q');
+          add(fc,'div',it.explanation||'','nq-exp');
+          add(fc,'div','Ketuk kartu untuk kembali ke soal','nq-flash-hint');
+        }
+        fc.onclick=()=>{flipped=!flipped;draw();};
+      }
+      items.forEach((_,i)=>{
+        const p=add(pills,'button',String(i+1),'nq-pill');p.type='button';
+        if(i===idx)p.classList.add('active');
+        if(answers[i]!==null)p.classList.add(answers[i]===items[i].answerIndex?'ok':'bad');
+        p.onclick=()=>{idx=i;flipped=false;draw();};
+      });
+      nextBtn.textContent=idx+1<items.length?'Berikutnya':'Ulang dari 1';
+    }
+    tQuiz.onclick=()=>{mode='quiz';draw();};
+    tFlash.onclick=()=>{mode='flash';flipped=false;draw();};
+    nextBtn.onclick=()=>{idx=(idx+1)%items.length;flipped=false;draw();};
+    draw();
+  }
+
   function renderSection(response,data,autoImage=false,isSub=false){
     if(data.general)response.classList.add('general');
     const hideTitle=data.general&&!isSub&&/^(?:Zandila AI|Halo!|Sama-sama!|Bantu kerja)$/i.test(String(data.title||'').trim());
@@ -4165,6 +4370,8 @@
       add(response,'p',data.summary||'Tidak ada hasil.','summary');
     }
     if(data.qualityNotice)add(response,'p',data.qualityNotice,'warning');
+    if(data.interactiveQuiz)renderInteractiveQuiz(response,data.interactiveQuiz);
+    if(Array.isArray(data.webLinks)&&data.webLinks.length)renderWebLinks(response,data.webLinks);
     if(data.creator)creatorCard(response,data.creator);
     const notaDocs=isOwner?extractNotaDocsFromTable(data):[];
     if(notaDocs.length){
