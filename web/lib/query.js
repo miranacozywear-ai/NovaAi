@@ -198,10 +198,11 @@ function detectDataset(tokens, rawQ, reqDataset) {
 }
 
 const QUERY_STOP_WORDS = new Set([
-  'cek', 'cekkan', 'cekin', 'stok', 'stoknya', 'persediaan', 'sisa', 'tersisa', 'tersedia', 'ready',
-  'berapa', 'dong', 'ya', 'yang', 'di', 'ke', 'dari', 'dan', 'atau', 'sama', 'untuk', 'buat', 'tolong',
-  'tampilkan', 'tunjukkan', 'tunjukin', 'lihat', 'liat', 'kasih', 'cari', 'ada', 'adakah', 'apakah',
-  'gak', 'nggak', 'tidak', 'semua', 'semuanya', 'seluruh', 'total', 'jumlah', 'barang', 'barangnya',
+  'cek', 'cekkan', 'cekin', 'ngecek', 'periksa', 'periksain', 'stok', 'stoknya', 'persediaan', 'sisa', 'tersisa', 'tersedia', 'ready',
+  'berapa', 'brp', 'brapa', 'dong', 'ya', 'yaa', 'yah', 'yuk', 'yang', 'yg', 'di', 'ke', 'dari', 'dan', 'atau', 'sama', 'untuk', 'buat', 'tolong', 'tolongin', 'bantu', 'bantuin', 'plis', 'please',
+  'tampilkan', 'tampilin', 'tunjukkan', 'tunjukin', 'lihat', 'lihatin', 'liat', 'liatin', 'kasih', 'kasihin', 'cari', 'carikan', 'cariin', 'buka', 'bukain', 'munculin',
+  'sebut', 'sebutkan', 'sebutin', 'jelaskan', 'jelasin', 'hitung', 'hitungkan', 'hitungin', 'tau', 'tahu', 'tanya', 'nanya', 'kirim', 'kirimkan', 'kirimin',
+  'ada', 'adakah', 'apakah', 'gak', 'nggak', 'tidak', 'semua', 'semuanya', 'seluruh', 'total', 'jumlah', 'barang', 'barangnya',
   'produk', 'produknya', 'varian', 'variannya', 'warna', 'warnanya', 'ukuran', 'ukurannya', 'habis',
   'kosong', 'menipis', 'rendah', 'negatif', 'minus', 'kodi', 'pcs', 'dalam', 'satuan', 'ubah', 'konversi',
   'zandila', 'nova', 'ai', 'toko', 'gudang', 'hari', 'ini', 'itu', 'sekarang', 'saat', 'terbaru', 'update', 'live',
@@ -214,9 +215,11 @@ const QUERY_STOP_WORDS = new Set([
   'agustus', 'agt', 'agu', 'september', 'sep', 'oktober', 'okt', 'november', 'nov', 'desember', 'des',
   'data', 'datanya', 'database', 'db', 'sheets', 'sheet', 'spreadsheet', 'tab', 'isi', 'asli',
   'daftar', 'list', 'tabel', 'rekap', 'laporan', 'ringkasan', 'info', 'informasi', 'rincian', 'detail',
-  'lengkap', 'keseluruhan', 'selengkapnya', 'coba', 'mau', 'ingin', 'minta', 'aja', 'saja', 'doang', 'hanya', 'cuma', 'cuman', 'khusus', 'nih', 'deh',
-  'sih', 'kan', 'dong', 'gua', 'gue', 'aku', 'saya', 'nya', 'masih', 'tinggal', 'punya', 'gimana', 'bagaimana',
-  'apa', 'mana', 'tadi', 'baru', 'barusan', 'tercatat', 'catat',
+  'lengkap', 'keseluruhan', 'selengkapnya', 'coba', 'mau', 'mo', 'mw', 'ingin', 'pengen', 'pingin', 'pgn', 'butuh', 'perlu', 'minta',
+  'aja', 'saja', 'doang', 'hanya', 'cuma', 'cuman', 'khusus', 'nih', 'deh', 'tuh', 'kok', 'mah', 'lah', 'kah', 'lho', 'loh', 'bgt', 'banget', 'sekali',
+  'sih', 'kan', 'gua', 'gue', 'gw', 'aku', 'saya', 'lu', 'lo', 'kamu', 'anda', 'kita', 'kami', 'kak', 'bang', 'bro', 'bos', 'min', 'sis', 'gan', 'mas', 'mba', 'mbak',
+  'nya', 'masih', 'tinggal', 'punya', 'gimana', 'gmn', 'bagaimana', 'kenapa', 'knp', 'mengapa', 'beda', 'perbedaan', 'selisih', 'sesuai', 'cocok',
+  'apa', 'mana', 'tadi', 'baru', 'barusan', 'tercatat', 'catat', 'gitu', 'gini', 'soal', 'tentang', 'mengenai', 'terkait',
   ...SIZES
 ]);
 
