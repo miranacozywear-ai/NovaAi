@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment & Vercel secrets
+.env
+.env.*
+**/.env
+**/.env.*
+.vercel/
+**/.vercel/
+
+# Android / Gradle build outputs
+nova-ai-android/android/.gradle/
+nova-ai-android/android/build/
+nova-ai-android/android/app/build/
+*.apk
+*.aab
+*.keystore
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log

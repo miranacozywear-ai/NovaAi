@@ -1,0 +1,20 @@
+{
+  "name": "Nova AI",
+  "short_name": "Nova AI",
+  "description": "Asisten AI suara, kamera live, dan inventori bisnis.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "fullscreen"],
+  "orientation": "portrait",
+  "background_color": "#eef0ff",
+  "theme_color": "#eef0ff",
+  "icons": [
+    {
+      "src": "/nova-icon.svg?v=3",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
