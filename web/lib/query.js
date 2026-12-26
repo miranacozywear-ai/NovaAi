@@ -210,15 +210,15 @@ const QUERY_STOP_WORDS = new Set([
   'per', 'kategori', 'jenis', 'grup', 'kelompok', 'bagian', 'tiap', 'setiap', 'masing',
   'nol', '0', 'estimasi', 'restock', 'restok', 'keluar', 'masuk', 'mutasi', 'riwayat', 'catatan', 'histori', 'history',
   'log', 'transaksi', 'pergerakan', 'arus', 'paling', 'banyak', 'terlaris', 'terbanyak',
-  'minggu', 'seminggu', 'bulan', 'sebulan', 'tahun', 'kemarin', 'lalu', 'terakhir', 'periode', 'tanggal', 'tgl', 'waktu',
+  'minggu', 'seminggu', 'bulan', 'sebulan', 'tahun', 'setahun', 'sehari', 'kemarin', 'lalu', 'terakhir', 'periode', 'tanggal', 'tgl', 'waktu', 'selama', 'sejak', 'mulai', 'sampai', 'hingga', 'antara', 'sekitar',
   'januari', 'jan', 'februari', 'feb', 'maret', 'mar', 'april', 'apr', 'mei', 'juni', 'jun', 'juli', 'jul',
   'agustus', 'agt', 'agu', 'september', 'sep', 'oktober', 'okt', 'november', 'nov', 'desember', 'des',
   'data', 'datanya', 'database', 'db', 'sheets', 'sheet', 'spreadsheet', 'tab', 'isi', 'asli',
   'daftar', 'list', 'tabel', 'rekap', 'laporan', 'ringkasan', 'info', 'informasi', 'rincian', 'detail',
-  'lengkap', 'keseluruhan', 'selengkapnya', 'coba', 'mau', 'mo', 'mw', 'ingin', 'pengen', 'pingin', 'pgn', 'butuh', 'perlu', 'minta',
-  'aja', 'saja', 'doang', 'hanya', 'cuma', 'cuman', 'khusus', 'nih', 'deh', 'tuh', 'kok', 'mah', 'lah', 'kah', 'lho', 'loh', 'bgt', 'banget', 'sekali',
+  'lengkap', 'keseluruhan', 'selengkapnya', 'coba', 'mau', 'mo', 'mw', 'ingin', 'pengen', 'pingin', 'pgn', 'butuh', 'perlu', 'minta', 'bisa', 'dapat', 'boleh', 'mampu',
+  'aja', 'saja', 'doang', 'hanya', 'cuma', 'cuman', 'khusus', 'lain', 'lainnya', 'selain', 'nih', 'deh', 'tuh', 'kok', 'mah', 'lah', 'kah', 'lho', 'loh', 'bgt', 'banget', 'sekali',
   'sih', 'kan', 'gua', 'gue', 'gw', 'aku', 'saya', 'lu', 'lo', 'kamu', 'anda', 'kita', 'kami', 'kak', 'bang', 'bro', 'bos', 'min', 'sis', 'gan', 'mas', 'mba', 'mbak',
-  'nya', 'masih', 'tinggal', 'punya', 'gimana', 'gmn', 'bagaimana', 'kenapa', 'knp', 'mengapa', 'beda', 'perbedaan', 'selisih', 'sesuai', 'cocok',
+  'nya', 'masih', 'tinggal', 'punya', 'gimana', 'gmn', 'bagaimana', 'kenapa', 'knp', 'mengapa', 'beda', 'perbedaan', 'selisih', 'sesuai', 'cocok', 'sudah', 'udah', 'belum', 'blm', 'lagi', 'dulu', 'terus', 'kalo', 'kalau', 'emang', 'memang', 'dengan', 'tanpa', 'pake', 'pakai',
   'apa', 'mana', 'tadi', 'baru', 'barusan', 'tercatat', 'catat', 'gitu', 'gini', 'soal', 'tentang', 'mengenai', 'terkait',
   ...SIZES
 ]);
@@ -507,6 +507,17 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
 
   let selected = pool.filter(r => buildRowScore(r, tokens, uniqueColors, sizes, materials, groups, extraStop));
 
+  // If 0 rows matched solely because of an unrecognized Indonesian conversational word
+  // while the user DID specify real catalog attributes/terms, re-filter using only real catalog terms.
+  if (!selected.length) {
+    const vocab = new Set(pool.flatMap(r => [...tokenize(r.p), ...tokenize(r.v), ...tokenize(r.g)]));
+    const nonCatalogWords = rawExtraWords.filter(w => !vocab.has(w) && ![...vocab].some(v => v.startsWith(w) && w.length >= 3));
+    const hasCatalogTerm = hasSpecificAttr || rawExtraWords.some(w => vocab.has(w) || [...vocab].some(v => v.startsWith(w) && w.length >= 3));
+    if (hasCatalogTerm && nonCatalogWords.length) {
+      selected = pool.filter(r => buildRowScore(r, tokens, uniqueColors, sizes, materials, groups, [...extraStop, ...nonCatalogWords]));
+    }
+  }
+
   // Support multi-item queries in a single sentence (e.g., "cek stok benang obras hitam sama karet besar")
   const splitTarget = q.replace(/\b(?:masuk\s+dan\s+keluar|keluar\s+dan\s+masuk)\b/gi, 'mutasi');
   if (!selected.length && /\b(?:sama|dan|serta|juga)\b|,/i.test(splitTarget)) {
@@ -659,8 +670,8 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       const ymMatch = q.match(/\b(?:bulan\s+(\d{1,2})|(januari|jan|februari|feb|maret|mar|april|apr|mei|juni|jun|juli|jul|agustus|agt|agu|september|sep|oktober|okt|november|nov|desember|des))(?:\s+(\d{4}))?\b/i);
       if (/hari\s+ini/i.test(q)) { mStart = endDay; mEnd = endDay; periodLabel = mStart; }
       else if (/kemarin/i.test(q)) { mStart = jakartaToday(-1); mEnd = jakartaToday(-1); periodLabel = mStart; }
-      else if (/minggu\s+ini|7\s*hari/i.test(q)) { mStart = jakartaToday(-6); mEnd = endDay; periodLabel = mStart + ' s.d. ' + mEnd; }
-      else if (/30\s*hari|sebulan\s+terakhir/i.test(q)) { mStart = startDay; mEnd = endDay; periodLabel = mStart + ' s.d. ' + mEnd; }
+      else if (/minggu\s+ini|7\s*hari|1\s*minggu|seminggu/i.test(q)) { mStart = jakartaToday(-6); mEnd = endDay; periodLabel = mStart + ' s.d. ' + mEnd; }
+      else if (/30\s*hari|1\s*bulan|sebulan(?:\s+terakhir)?/i.test(q)) { mStart = startDay; mEnd = endDay; periodLabel = mStart + ' s.d. ' + mEnd; }
       else if (/bulan\s+ini/i.test(q)) { mStart = endDay.slice(0, 7) + '-01'; mEnd = endDay; periodLabel = mStart + ' s.d. ' + mEnd; }
       else if (/bulan\s+lalu/i.test(q)) {
         const [yy, mm] = endDay.split('-').map(Number);
@@ -686,20 +697,24 @@ async function queryInventoryDirect(req, isOwner, env = process.env, fetchImpl =
       const hasOut = /\b(?:keluar|pengeluaran)\b/i.test(q);
       const kindFilter = hasIn && !hasOut ? 'masuk' : hasOut && !hasIn ? 'keluar' : '';
       const hasProductFilter = selected.length < pool.length;
-      const filteredMoves = allMoves
-        .filter(m => {
-          if (mStart && (m.d < mStart || m.d > mEnd)) return false;
-          if (kindFilter && m.kind !== kindFilter) return false;
-          if (!hasProductFilter) return true;
-          return selKeys.has(m.ds + '|' + norm(m.p) + '|' + norm(m.v)) || buildRowScore({ p: m.p, v: m.v, g: '' }, tokens, uniqueColors, sizes, materials, groups, extraStop);
-        })
-        .sort((a, b) => (b.d > a.d ? 1 : b.d < a.d ? -1 : b.row - a.row));
+      const matchesProductAndKind = m => {
+        if (kindFilter && m.kind !== kindFilter) return false;
+        if (!hasProductFilter) return true;
+        return selKeys.has(m.ds + '|' + norm(m.p) + '|' + norm(m.v)) || buildRowScore({ p: m.p, v: m.v, g: '' }, tokens, uniqueColors, sizes, materials, groups, extraStop);
+      };
+      const allMatchingMoves = allMoves.filter(matchesProductAndKind).sort((a, b) => (b.d > a.d ? 1 : b.d < a.d ? -1 : b.row - a.row));
+      const filteredMoves = mStart
+        ? allMatchingMoves.filter(m => m.d >= mStart && m.d <= mEnd)
+        : allMatchingMoves;
       const inSum = summarizeByUnit(filteredMoves.filter(m => m.kind === 'masuk'), convertTo);
       const outSum = summarizeByUnit(filteredMoves.filter(m => m.kind === 'keluar'), convertTo);
       const actualRange = filteredMoves.length ? (filteredMoves[filteredMoves.length - 1].d + ' s.d. ' + filteredMoves[0].d) : periodLabel;
+      const fallbackRangeHint = (!filteredMoves.length && mStart && allMatchingMoves.length)
+        ? (' Catatan terakhir di log ada pada ' + allMatchingMoves[allMatchingMoves.length - 1].d + ' s.d. ' + allMatchingMoves[0].d + ' (' + allMatchingMoves.length + ' mutasi).')
+        : '';
       const summary = filteredMoves.length
         ? filteredMoves.length + ' mutasi (' + actualRange + ') · ' + (kindFilter === 'keluar' ? 'Total Keluar: ' + outSum : kindFilter === 'masuk' ? 'Total Masuk: ' + inSum : ('Masuk: ' + inSum + ' · Keluar: ' + outSum)) + (mStart ? '.' : '. (Ingin saring periode tertentu? Sebutkan misalnya "bulan 10" atau "7 hari terakhir".)')
-        : 'Tidak ada catatan mutasi barang pada periode ' + periodLabel + ' untuk filter tersebut.';
+        : 'Tidak ada catatan mutasi barang pada periode ' + periodLabel + ' untuk filter tersebut.' + fallbackRangeHint;
       return {
         ...baseMeta,
         dataset,
