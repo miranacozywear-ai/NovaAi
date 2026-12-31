@@ -632,10 +632,10 @@ async function handler(req, res) {
 
   const rl = await checkDistributedRateLimit(req, { scope: 'zandila', limit: 45, windowSec: 60, userId: access.userId }, process.env);
   if (!rl.allowed) {
-    res.statusCode = 429;
-    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.statusCode = rl.failClosed ? 503 : 429;
+    if (rl.retryAfterSec) res.setHeader('Retry-After', String(rl.retryAfterSec));
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ ok: false, error: 'Terlalu banyak permintaan dalam 1 menit. Tunggu beberapa detik.' }));
+    res.end(JSON.stringify({ ok: false, error: rl.error || 'Terlalu banyak permintaan dalam 1 menit. Tunggu beberapa detik.' }));
     return;
   }
 
@@ -652,7 +652,7 @@ async function handler(req, res) {
   if (body && (body.fn === 'tanyaZandila' || body.fn === 'suaraZandilaV36' || body.fn === 'tokenSuaraLiveV36')) {
     const quota = await consumeAccountQuota(req, { userId: access.userId, estimatedTokens: 2000 }, process.env);
     if (!quota.allowed) {
-      res.statusCode = 429;
+      res.statusCode = quota.failClosed ? 503 : 429;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ ok: false, error: quota.error, quota }));
       return;

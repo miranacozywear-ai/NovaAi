@@ -144,7 +144,8 @@ const TOOL_SCHEMAS = Object.freeze({
   'scheduler.remove': { allowedKeys: ['id'], maxLen: { id: 40 } },
   'pilot.inspectScreen': { allowedKeys: [] },
   'pilot.screenshot': { allowedKeys: [] },
-  'pilot.action': { allowedKeys: ['kind', 'windowTitle'], maxLen: { kind: 32, windowTitle: 80 } }
+  'pilot.action': { allowedKeys: ['kind', 'windowTitle', 'targetWindowTitle', 'expectedPid', 'url', 'text', 'key'], maxLen: { kind: 32, windowTitle: 80, targetWindowTitle: 80, expectedPid: 12, url: 400, text: 200, key: 16 } },
+  'network.optimize': { allowedKeys: ['action'], maxLen: { action: 32 } }
 });
 
 /**

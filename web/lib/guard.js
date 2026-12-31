@@ -30,11 +30,17 @@ function hasRedis(env = process.env) {
   return Boolean(String(env.UPSTASH_REDIS_REST_URL || '').trim() && String(env.UPSTASH_REDIS_REST_TOKEN || '').trim());
 }
 
+function isFailClosed(env = process.env) {
+  return String(env.NOVA_FAIL_CLOSED || '').toLowerCase() === 'true' ||
+    String(env.VERCEL_ENV || '').toLowerCase() === 'production' ||
+    hasRedis(env);
+}
+
 async function redisPipeline(commands, env = process.env, fetchImpl = fetch) {
   const url = String(env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '') + '/pipeline';
   const token = String(env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 1800);
+  const timer = setTimeout(() => ac.abort(), 2200);
   try {
     const resp = await fetchImpl(url, {
       method: 'POST',
@@ -43,7 +49,17 @@ async function redisPipeline(commands, env = process.env, fetchImpl = fetch) {
       signal: ac.signal
     });
     if (!resp.ok) throw new Error('Redis HTTP ' + resp.status);
-    return await resp.json();
+    const out = await resp.json();
+    if (!Array.isArray(out) || out.length !== commands.length) {
+      throw new Error('Respons pipeline Redis tidak valid (panjang tidak cocok).');
+    }
+    for (let i = 0; i < out.length; i++) {
+      const item = out[i];
+      if (!item || typeof item !== 'object' || item.error) {
+        throw new Error('Command Redis #' + (i + 1) + ' gagal: ' + String(item?.error || 'null response'));
+      }
+    }
+    return out;
   } finally {
     clearTimeout(timer);
   }
@@ -74,14 +90,31 @@ async function checkDistributedRateLimit(req, { scope = 'api', limit = 30, windo
     const rKey = `nova:rl:${scope}:${id}:${windowBucket}`;
     try {
       const out = await redisPipeline([['INCR', rKey], ['EXPIRE', rKey, windowSec + 5]], env, fetchImpl);
-      const count = Number(out?.[0]?.result || 0);
+      const count = Number(out[0].result);
+      if (!Number.isFinite(count)) throw new Error('Nilai counter Redis tidak valid.');
       if (count > limit) {
         return { allowed: false, backend: 'upstash-redis', retryAfterSec: windowSec };
       }
       return { allowed: true, backend: 'upstash-redis', remaining: Math.max(0, limit - count) };
     } catch (e) {
-      // Fall back cleanly if Redis temporarily unreachable
+      if (isFailClosed(env)) {
+        return {
+          allowed: false,
+          failClosed: true,
+          backend: 'upstash-redis',
+          retryAfterSec: 15,
+          error: 'Layanan rate-limit terdistribusi sedang tidak tersedia (fail-closed): ' + String(e.message || e)
+        };
+      }
     }
+  } else if (String(env.NOVA_FAIL_CLOSED || '').toLowerCase() === 'true') {
+    return {
+      allowed: false,
+      failClosed: true,
+      backend: 'unconfigured',
+      retryAfterSec: 30,
+      error: 'Fail-closed aktif tetapi UPSTASH_REDIS_REST_URL/TOKEN belum dikonfigurasi.'
+    };
   }
   return checkServerlessRateLimit(req, { scope, limit, windowMs: windowSec * 1000 });
 }
@@ -104,14 +137,33 @@ async function consumeAccountQuota(req, { userId = null, estimatedTokens = 1500,
       ];
       if (isAgentRun) cmds.push(['INCR', aKey], ['EXPIRE', aKey, 90000]);
       const out = await redisPipeline(cmds, env, fetchImpl);
-      const calls = Number(out?.[0]?.result || 0);
-      const tokens = Number(out?.[2]?.result || 0);
-      const agentRuns = isAgentRun ? Number(out?.[4]?.result || 0) : 0;
+      const calls = Number(out[0].result);
+      const tokens = Number(out[2].result);
+      const agentRuns = isAgentRun ? Number(out[4].result) : 0;
+      if (!Number.isFinite(calls) || !Number.isFinite(tokens) || !Number.isFinite(agentRuns)) {
+        throw new Error('Counter kuota Redis tidak valid.');
+      }
       if (calls > maxCalls || tokens > maxTokens || (isAgentRun && agentRuns > maxAgentRuns)) {
         return { allowed: false, backend: 'upstash-redis', calls, maxCalls, tokens, maxTokens, agentRuns, maxAgentRuns, error: 'Kuota harian akun tercapai. Coba lagi besok.' };
       }
       return { allowed: true, backend: 'upstash-redis', calls, maxCalls, tokens, maxTokens, agentRuns, maxAgentRuns };
-    } catch (e) {}
+    } catch (e) {
+      if (isFailClosed(env)) {
+        return {
+          allowed: false,
+          failClosed: true,
+          backend: 'upstash-redis',
+          error: 'Layanan kuota terdistribusi gagal (fail-closed): ' + String(e.message || e)
+        };
+      }
+    }
+  } else if (String(env.NOVA_FAIL_CLOSED || '').toLowerCase() === 'true') {
+    return {
+      allowed: false,
+      failClosed: true,
+      backend: 'unconfigured',
+      error: 'Fail-closed kuota aktif tetapi Upstash Redis belum dikonfigurasi.'
+    };
   }
 
   const mKey = `${day}:${acct}`;
@@ -126,14 +178,48 @@ async function consumeAccountQuota(req, { userId = null, estimatedTokens = 1500,
   return { allowed: true, backend: 'memory-fallback', ...cur, maxCalls, maxTokens, maxAgentRuns };
 }
 
-async function getAccountQuotaStatus(req, userId = null, env = process.env) {
+async function getAccountQuotaStatus(req, userId = null, env = process.env, fetchImpl = fetch) {
   const maxCalls = Number(env.NOVA_DAILY_CALL_LIMIT || 150);
   const maxTokens = Number(env.NOVA_DAILY_TOKEN_LIMIT || 150000);
   const maxAgentRuns = Number(env.NOVA_DAILY_AGENT_LIMIT || 40);
-  const mKey = `${getDayKey()}:${getAccountKey(req, userId)}`;
+  const acct = getAccountKey(req, userId);
+  const day = getDayKey();
+
+  if (hasRedis(env)) {
+    const cKey = `nova:q:calls:${day}:${acct}`;
+    const tKey = `nova:q:tokens:${day}:${acct}`;
+    const aKey = `nova:q:agent:${day}:${acct}`;
+    try {
+      const out = await redisPipeline([['MGET', cKey, tKey, aKey]], env, fetchImpl);
+      const vals = Array.isArray(out[0].result) ? out[0].result : [0, 0, 0];
+      return {
+        ok: true,
+        backend: 'upstash-redis',
+        calls: Number(vals[0] || 0),
+        maxCalls,
+        tokens: Number(vals[1] || 0),
+        maxTokens,
+        agentRuns: Number(vals[2] || 0),
+        maxAgentRuns
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        failClosed: true,
+        backend: 'upstash-redis',
+        error: 'Gagal membaca status kuota dari Redis: ' + String(e.message || e),
+        maxCalls,
+        maxTokens,
+        maxAgentRuns
+      };
+    }
+  }
+
+  const mKey = `${day}:${acct}`;
   const cur = dailyUsage.get(mKey) || { calls: 0, tokens: 0, agentRuns: 0 };
   return {
-    backend: hasRedis(env) ? 'upstash-redis' : 'memory-fallback',
+    ok: true,
+    backend: 'memory-fallback',
     calls: cur.calls,
     maxCalls,
     tokens: cur.tokens,

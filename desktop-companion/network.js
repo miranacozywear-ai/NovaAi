@@ -55,13 +55,55 @@ function parsePingWindows(raw) {
   const avgMatch = raw.match(/Average\s*=\s*(\d+)\s*ms/i) || raw.match(/min\/avg\/max.*?=\s*[\d.]+\/([\d.]+)/i);
   const minMatch = raw.match(/Minimum\s*=\s*(\d+)\s*ms/i);
   const maxMatch = raw.match(/Maximum\s*=\s*(\d+)\s*ms/i);
+  const samples = [...raw.matchAll(/time[=<]([\d.]+)\s*ms/gi)].map(m => Number(m[1])).filter(Number.isFinite);
+  let jitterMs = null;
+  if (samples.length >= 2) {
+    let diffSum = 0;
+    for (let i = 1; i < samples.length; i++) diffSum += Math.abs(samples[i] - samples[i - 1]);
+    jitterMs = Number((diffSum / (samples.length - 1)).toFixed(1));
+  } else if (samples.length === 1) {
+    jitterMs = 0;
+  }
   return {
     reachable: Boolean(avgMatch) && Number(lossMatch ? lossMatch[1] : 0) < 100,
     packetLossPct: lossMatch ? Number(lossMatch[1]) : 100,
     avgMs: avgMatch ? Number(avgMatch[1]) : null,
     minMs: minMatch ? Number(minMatch[1]) : null,
-    maxMs: maxMatch ? Number(maxMatch[1]) : null
+    maxMs: maxMatch ? Number(maxMatch[1]) : null,
+    jitterMs,
+    samples
   };
+}
+
+async function measureInternetSpeed({ signal, fetchImpl = fetch } = {}) {
+  const result = { downloadMbps: null, uploadMbps: null, provider: 'speed.cloudflare.com' };
+  const dlAc = new AbortController();
+  const dlTimer = setTimeout(() => dlAc.abort(), 6000);
+  if (signal) signal.addEventListener('abort', () => dlAc.abort(), { once: true });
+  try {
+    const t0 = Date.now();
+    const r = await fetchImpl('https://speed.cloudflare.com/__down?bytes=2000000', { signal: dlAc.signal });
+    if (r.ok) {
+      const buf = await r.arrayBuffer();
+      const sec = Math.max(0.05, (Date.now() - t0) / 1000);
+      result.downloadMbps = Number(((buf.byteLength * 8) / sec / 1e6).toFixed(2));
+    }
+  } catch (e) {} finally { clearTimeout(dlTimer); }
+
+  const ulAc = new AbortController();
+  const ulTimer = setTimeout(() => ulAc.abort(), 6000);
+  if (signal) signal.addEventListener('abort', () => ulAc.abort(), { once: true });
+  try {
+    const payload = Buffer.alloc(512 * 1024, 0x41);
+    const t0 = Date.now();
+    const r = await fetchImpl('https://speed.cloudflare.com/__up', { method: 'POST', body: payload, signal: ulAc.signal });
+    if (r.ok) {
+      const sec = Math.max(0.05, (Date.now() - t0) / 1000);
+      result.uploadMbps = Number(((payload.byteLength * 8) / sec / 1e6).toFixed(2));
+    }
+  } catch (e) {} finally { clearTimeout(ulTimer); }
+
+  return result;
 }
 
 async function detectDefaultGateway(signal) {
@@ -102,10 +144,11 @@ async function runNetworkDiagnostics({ signal } = {}) {
 
   const gateway = await detectDefaultGateway(signal);
   const pingCountFlag = plat === 'win32' ? '-n' : '-c';
-  const [gwPingRaw, internetPingRaw, nearby] = await Promise.all([
-    gateway ? runCmd('ping', [pingCountFlag, '3', '-w', '1200', gateway], { timeout: 7000, signal }) : Promise.resolve({ stdout: '' }),
-    runCmd('ping', [pingCountFlag, '3', '-w', '1200', '1.1.1.1'], { timeout: 7000, signal }),
-    countNearbyNetworksWindows(signal)
+  const [gwPingRaw, internetPingRaw, nearby, internetSpeed] = await Promise.all([
+    gateway ? runCmd('ping', [pingCountFlag, '4', '-w', '1200', gateway], { timeout: 7000, signal }) : Promise.resolve({ stdout: '' }),
+    runCmd('ping', [pingCountFlag, '4', '-w', '1200', '1.1.1.1'], { timeout: 7000, signal }),
+    countNearbyNetworksWindows(signal),
+    measureInternetSpeed({ signal })
   ]);
 
   const gatewayPing = gateway ? parsePingWindows(gwPingRaw.stdout) : { reachable: false, packetLossPct: 100, avgMs: null };
@@ -154,14 +197,20 @@ async function runNetworkDiagnostics({ signal } = {}) {
       reason: `Sinyal Wi-Fi ${wifi.signalPct}% tergolong lemah.`
     });
   }
-  if (gatewayPing.packetLossPct > 0 || (internetPing.avgMs != null && internetPing.avgMs > 35) || true) {
+  // Recommend flush_dns ONLY when actual measured diagnosis warrants it (no unconditional || true!)
+  if (
+    gatewayPing.packetLossPct > 0 ||
+    internetPing.packetLossPct > 0 ||
+    (internetPing.avgMs != null && internetPing.avgMs > 35) ||
+    (internetPing.jitterMs != null && internetPing.jitterMs > 15)
+  ) {
     recommendations.push({
       id: 'flush_dns',
-      priority: (gatewayPing.packetLossPct > 0 || (internetPing.avgMs || 0) > 35) ? 'high' : 'low',
+      priority: (gatewayPing.packetLossPct > 0 || internetPing.packetLossPct > 0 || (internetPing.avgMs || 0) > 60) ? 'high' : 'medium',
       automated: true,
       action: 'flush_dns',
       title: 'Bersihkan Cache DNS Lokal (ipconfig /flushdns)',
-      reason: 'Menyegarkan cache DNS OS Windows secara aman (membutuhkan persetujuan pengguna, tidak mengubah konfigurasi router).'
+      reason: `Terdeteksi latency ${internetPing.avgMs ?? 'N/A'} ms / jitter ${internetPing.jitterMs ?? 'N/A'} ms / loss ${internetPing.packetLossPct}%. Menyegarkan DNS cache lokal dapat membantu (butuh persetujuan, tanpa mengubah router).`
     });
   }
 
@@ -169,6 +218,8 @@ async function runNetworkDiagnostics({ signal } = {}) {
     readOnly: true,
     activeInterfaces: activeIfaces,
     wifi,
+    wifiLinkSpeed: { rxMbps: wifi.rxMbps, txMbps: wifi.txMbps, note: 'Kecepatan link lokal Wi-Fi ke router (bukan kecepatan internet).' },
+    internetSpeed,
     gateway: gateway || '-',
     gatewayPing,
     internetPing,
@@ -179,10 +230,11 @@ async function runNetworkDiagnostics({ signal } = {}) {
   };
 
   const output = [
-    `Wi-Fi: ${wifi.connected ? `${wifi.ssid} (${wifi.signalPct}%, ${wifi.band}, Ch ${wifi.channel || '-'}, ${wifi.rxMbps || '-'} Mbps)` : 'Tidak terhubung / Ethernet'}`,
+    `Wi-Fi Link: ${wifi.connected ? `${wifi.ssid} (${wifi.signalPct}%, ${wifi.band}, Ch ${wifi.channel || '-'}, Link ${wifi.rxMbps || '-'}/${wifi.txMbps || '-'} Mbps)` : 'Ethernet / Non-Wi-Fi'}`,
+    `Internet Speed: Down ${internetSpeed.downloadMbps ?? 'N/A'} Mbps · Up ${internetSpeed.uploadMbps ?? 'N/A'} Mbps`,
+    `Latency/Jitter (1.1.1.1): ${internetPing.reachable ? `${internetPing.avgMs} ms · jitter ${internetPing.jitterMs ?? 0} ms · loss ${internetPing.packetLossPct}%` : 'Offline'}`,
     `Gateway: ${data.gateway} (${gatewayPing.avgMs != null ? gatewayPing.avgMs + ' ms' : 'N/A'}, loss ${gatewayPing.packetLossPct}%)`,
-    `Internet (1.1.1.1): ${internetPing.reachable ? `${internetPing.avgMs} ms, loss ${internetPing.packetLossPct}%` : 'Offline / tidak terjangkau'}`,
-    `Risiko Interferensi: ${interferenceRisk}`
+    `Interferensi: ${interferenceRisk}`
   ].join(' | ');
 
   return { ok: true, tool: 'network.diagnostics', output, data };
@@ -219,31 +271,41 @@ async function runNetworkOptimize(args = {}, { signal, registerChild } = {}) {
 
   const comparison = {
     before: {
-      signalPct: before.data.wifi.signalPct,
+      wifiLinkRxMbps: before.data.wifi.rxMbps,
+      internetDownloadMbps: before.data.internetSpeed.downloadMbps,
+      internetUploadMbps: before.data.internetSpeed.uploadMbps,
       gatewayAvgMs: before.data.gatewayPing.avgMs,
       internetAvgMs: before.data.internetPing.avgMs,
+      internetJitterMs: before.data.internetPing.jitterMs,
       internetLossPct: before.data.internetPing.packetLossPct
     },
     after: {
-      signalPct: after.data.wifi.signalPct,
+      wifiLinkRxMbps: after.data.wifi.rxMbps,
+      internetDownloadMbps: after.data.internetSpeed.downloadMbps,
+      internetUploadMbps: after.data.internetSpeed.uploadMbps,
       gatewayAvgMs: after.data.gatewayPing.avgMs,
       internetAvgMs: after.data.internetPing.avgMs,
+      internetJitterMs: after.data.internetPing.jitterMs,
       internetLossPct: after.data.internetPing.packetLossPct
     },
     delta: {
+      downloadMbps: (before.data.internetSpeed.downloadMbps != null && after.data.internetSpeed.downloadMbps != null)
+        ? Number((after.data.internetSpeed.downloadMbps - before.data.internetSpeed.downloadMbps).toFixed(2)) : null,
+      uploadMbps: (before.data.internetSpeed.uploadMbps != null && after.data.internetSpeed.uploadMbps != null)
+        ? Number((after.data.internetSpeed.uploadMbps - before.data.internetSpeed.uploadMbps).toFixed(2)) : null,
       internetMs: (before.data.internetPing.avgMs != null && after.data.internetPing.avgMs != null)
-        ? (after.data.internetPing.avgMs - before.data.internetPing.avgMs)
-        : null,
+        ? (after.data.internetPing.avgMs - before.data.internetPing.avgMs) : null,
+      jitterMs: (before.data.internetPing.jitterMs != null && after.data.internetPing.jitterMs != null)
+        ? Number((after.data.internetPing.jitterMs - before.data.internetPing.jitterMs).toFixed(1)) : null,
       lossPct: after.data.internetPing.packetLossPct - before.data.internetPing.packetLossPct
     }
   };
 
   const output = [
     `Optimasi: ${actionDetail}`,
-    `Sebelum: Internet ${comparison.before.internetAvgMs ?? 'N/A'} ms (loss ${comparison.before.internetLossPct}%)`,
-    `Sesudah: Internet ${comparison.after.internetAvgMs ?? 'N/A'} ms (loss ${comparison.after.internetLossPct}%)`,
-    `Selisih Latency: ${comparison.delta.internetMs != null ? (comparison.delta.internetMs > 0 ? '+' : '') + comparison.delta.internetMs + ' ms' : 'N/A'}`
-  ].join(' | ');
+    `Sebelum: Down ${comparison.before.internetDownloadMbps ?? 'N/A'} Mbps · Up ${comparison.before.internetUploadMbps ?? 'N/A'} Mbps · Latency ${comparison.before.internetAvgMs ?? 'N/A'} ms · Jitter ${comparison.before.internetJitterMs ?? 'N/A'} ms · Loss ${comparison.before.internetLossPct}% (Wi-Fi Link ${comparison.before.wifiLinkRxMbps ?? 'N/A'} Mbps)`,
+    `Sesudah: Down ${comparison.after.internetDownloadMbps ?? 'N/A'} Mbps · Up ${comparison.after.internetUploadMbps ?? 'N/A'} Mbps · Latency ${comparison.after.internetAvgMs ?? 'N/A'} ms · Jitter ${comparison.after.internetJitterMs ?? 'N/A'} ms · Loss ${comparison.after.internetLossPct}% (Wi-Fi Link ${comparison.after.wifiLinkRxMbps ?? 'N/A'} Mbps)`
+  ].join('\n');
 
   return { ok: true, tool: 'network.optimize', output, data: { action, actionDetail, comparison } };
 }

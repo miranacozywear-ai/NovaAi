@@ -182,10 +182,19 @@ function buildPreview(tool, args = {}, security) {
       return `Menghapus tugas terjadwal ID ${args.id || ''}.`;
     case 'pilot.screenshot':
       return 'Mengambil tangkapan layar lokal untuk verifikasi visual NOVA Pilot (tersimpan di ~/.nova-companion/captures/).';
-    case 'pilot.action':
-      return `NOVA Pilot akan menjalankan aksi UI "${args.kind || 'unknown'}" pada jendela "${args.windowTitle || args.url || '-'}".`;
+    case 'pilot.action': {
+      const details = [
+        `kind=${args.kind || 'unknown'}`,
+        args.targetWindowTitle || args.windowTitle ? `window="${args.targetWindowTitle || args.windowTitle}"` : null,
+        args.expectedPid != null ? `expectedPid=${args.expectedPid}` : null,
+        args.url ? `url="${args.url}"` : null,
+        args.text ? `text="${String(args.text).slice(0, 120)}" (${String(args.text).length} chars)` : null,
+        args.key ? `key=${args.key}` : null
+      ].filter(Boolean).join(', ');
+      return `NOVA Pilot akan menjalankan aksi UI [${details}]. Verifikasi foreground window & PID aktif sebelum eksekusi.`;
+    }
     case 'network.optimize':
-      return `NOVA Network Optimizer akan menjalankan "${args.action || 'flush_dns'}" lokal + membandingkan latency sebelum & sesudah (tanpa mengubah router).`;
+      return `NOVA Network Optimizer akan menjalankan aksi="${args.action || 'flush_dns'}" (lokal OS Windows, tidak menyentuh router) + mengukur download, upload, latency, jitter & packet loss Sebelum dan Sesudah.`;
     default:
       return `Menjalankan tool ${tool} secara aman.`;
   }

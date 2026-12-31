@@ -7,9 +7,13 @@ const path = require('path');
 
 const { routeModel } = require('../web/lib/router');
 const { safeEvaluateMath, hardenStep, createAgentPlan, validateToolArgsSchema, executeCloudStep } = require('../web/lib/agent');
-const { checkServerlessRateLimit, checkDistributedRateLimit, consumeAccountQuota, checkOptionalApiAccess, resetRateLimitsForTest } = require('../web/lib/guard');
+const { checkServerlessRateLimit, checkDistributedRateLimit, consumeAccountQuota, getAccountQuotaStatus, checkOptionalApiAccess, resetRateLimitsForTest } = require('../web/lib/guard');
 const { signSession, verifySessionToken, buildSessionCookieHeader, verifyOwnerPasscode } = require('../web/lib/auth');
+const { verifyForegroundTarget } = require('../desktop-companion/pilot');
+const { buildPreview } = require('../desktop-companion/tools');
 const agentApi = require('../web/api/agent');
+const authApi = require('../web/api/auth');
+const novaApi = require('../web/api/nova');
 const zandilaApi = require('../web/api/zandila');
 const { createCompanionServer } = require('../desktop-companion/server');
 const { spawn } = require('child_process');
@@ -310,9 +314,21 @@ async function runTests() {
         body: JSON.stringify({ tool: 'network.optimize', approved: true, approvalId: prev.data.approvalId })
       })).json();
       assert.strictEqual(exec.ok, true);
-      assert.ok(exec.data.data.comparison.before);
-      assert.ok(exec.data.data.comparison.after);
-      assert.match(exec.data.output, /Sebelum:.*Sesudah:/);
+      const cmp = exec.data.data.comparison;
+      assert.ok(cmp.before && cmp.after);
+      assert.ok('internetDownloadMbps' in cmp.before && 'internetUploadMbps' in cmp.before && 'internetJitterMs' in cmp.before && 'wifiLinkRxMbps' in cmp.before);
+      assert.match(exec.data.output, /Sebelum:[\s\S]*Sesudah:/);
+      console.log('    -> Real Network Before/After:', exec.data.output.replace(/\n/g, ' | '));
+    });
+
+    await test('NOVA Pilot verifyForegroundTarget blocks mismatched PID & missing target', async () => {
+      await assert.rejects(() => verifyForegroundTarget({}), /targetWindowTitle atau expectedPid wajib/i);
+      await assert.rejects(() => verifyForegroundTarget({ targetWindowTitle: 'NON_EXISTENT_WINDOW_XYZ_999', expectedPid: 999999 }), /tidak cocok/i);
+      const fullPrev = buildPreview('pilot.action', { kind: 'type_text', targetWindowTitle: 'Notepad', expectedPid: 1234, text: 'Halo' }, security);
+      assert.match(fullPrev, /kind=type_text/);
+      assert.match(fullPrev, /window="Notepad"/);
+      assert.match(fullPrev, /expectedPid=1234/);
+      assert.match(fullPrev, /text="Halo"/);
     });
 
     await test('Offline zero-cloud-traffic test: Ollama local chat sends 0 bytes to cloud', async () => {
@@ -515,9 +531,9 @@ async function runTests() {
     assert.strictEqual(q2.allowed, false); // agent run limit = 1 exceeded!
   });
 
-  await test('Distributed Upstash Redis rate limiter uses pipeline & blocks when over limit', async () => {
+  await test('Distributed Upstash Redis rate limiter uses pipeline, validates command errors & fails closed on outage', async () => {
     let count = 0;
-    const mockRedisFetch = async (url, opts) => {
+    const mockRedisFetch = async (url) => {
       assert.match(url, /\/pipeline$/);
       count++;
       return { ok: true, json: async () => [{ result: count }, { result: 1 }] };
@@ -529,7 +545,57 @@ async function runTests() {
     assert.strictEqual(r1.backend, 'upstash-redis');
     const r2 = await checkDistributedRateLimit(req, { scope: 'agent', limit: 1, windowSec: 60 }, env, mockRedisFetch);
     assert.strictEqual(r2.allowed, false);
-    assert.strictEqual(r2.backend, 'upstash-redis');
+
+    // Command-level error inside pipeline MUST trigger fail-closed!
+    const errRedisFetch = async () => ({ ok: true, json: async () => [{ error: 'WRONGTYPE Operation error' }, { result: 1 }] });
+    const rFail = await checkDistributedRateLimit(req, { scope: 'agent', limit: 5, windowSec: 60 }, env, errRedisFetch);
+    assert.strictEqual(rFail.allowed, false);
+    assert.strictEqual(rFail.failClosed, true);
+
+    // Quota status MUST read real Redis MGET values (not stale local memory)
+    const mgetFetch = async () => ({ ok: true, json: async () => [{ result: ['17', '24000', '4'] }] });
+    const qs = await getAccountQuotaStatus(req, 'owner', env, mgetFetch);
+    assert.strictEqual(qs.ok, true);
+    assert.strictEqual(qs.backend, 'upstash-redis');
+    assert.strictEqual(qs.calls, 17);
+    assert.strictEqual(qs.tokens, 24000);
+    assert.strictEqual(qs.agentRuns, 4);
+  });
+
+  await test('Server-derived account identity ignores spoofed body.userId on /api/auth login', async () => {
+    const oldPass = process.env.NOVA_OWNER_PASSCODE;
+    const oldOwnerId = process.env.NOVA_OWNER_ID;
+    process.env.NOVA_OWNER_PASSCODE = 'test-pass-77';
+    process.env.NOVA_OWNER_ID = 'adam-verified';
+    try {
+      let statusCode = 0;
+      let bodyOut = '';
+      const fakeReq = { method: 'POST', headers: { 'x-forwarded-for': '198.51.100.22' }, body: { action: 'login', passcode: 'test-pass-77', userId: 'spoofed-attacker-id' } };
+      const fakeRes = { setHeader: () => {}, end: (s) => { bodyOut = s; }, set statusCode(v) { statusCode = v; }, get statusCode() { return statusCode; } };
+      await authApi(fakeReq, fakeRes);
+      const parsed = JSON.parse(bodyOut);
+      assert.strictEqual(statusCode, 200);
+      assert.strictEqual(parsed.userId, 'adam-verified');
+    } finally {
+      if (oldPass === undefined) delete process.env.NOVA_OWNER_PASSCODE; else process.env.NOVA_OWNER_PASSCODE = oldPass;
+      if (oldOwnerId === undefined) delete process.env.NOVA_OWNER_ID; else process.env.NOVA_OWNER_ID = oldOwnerId;
+    }
+  });
+
+  await test('/api/nova paid AI endpoint enforces auth when NOVA_AUTH_REQUIRED=true', async () => {
+    const oldAuth = process.env.NOVA_AUTH_REQUIRED;
+    process.env.NOVA_AUTH_REQUIRED = 'true';
+    try {
+      let statusCode = 0;
+      let bodyOut = '';
+      const fakeReq = { method: 'POST', headers: { origin: 'https://adam-aryadi-3d.vercel.app' }, body: { message: 'Halo' } };
+      const fakeRes = { setHeader: () => {}, end: (s) => { bodyOut = s; }, set statusCode(v) { statusCode = v; }, get statusCode() { return statusCode; } };
+      await novaApi(fakeReq, fakeRes);
+      assert.strictEqual(statusCode, 401);
+      assert.strictEqual(JSON.parse(bodyOut).ok, false);
+    } finally {
+      if (oldAuth === undefined) delete process.env.NOVA_AUTH_REQUIRED; else process.env.NOVA_AUTH_REQUIRED = oldAuth;
+    }
   });
 
   console.log(`\nALL ${passed} TESTS PASSED!\n`);

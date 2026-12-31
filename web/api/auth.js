@@ -48,9 +48,9 @@ async function handler(req, res) {
 
   const rl = await checkDistributedRateLimit(req, { scope: 'auth', limit: 15, windowSec: 60 }, process.env);
   if (!rl.allowed) {
-    res.statusCode = 429;
-    res.setHeader('Retry-After', String(rl.retryAfterSec));
-    res.end(JSON.stringify({ ok: false, error: 'Terlalu banyak percobaan login. Tunggu 1 menit.' }));
+    res.statusCode = rl.failClosed ? 503 : 429;
+    if (rl.retryAfterSec) res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.end(JSON.stringify({ ok: false, error: rl.error || 'Terlalu banyak percobaan login. Tunggu 1 menit.' }));
     return;
   }
 
@@ -71,10 +71,11 @@ async function handler(req, res) {
       res.end(JSON.stringify({ ok: false, error: check.error }));
       return;
     }
-    const uid = String(body.userId || 'owner').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'owner';
-    res.setHeader('Set-Cookie', buildSessionCookieHeader(uid, process.env, { secure: isHttps }));
+    // SECURITY: Always derive account identity strictly server-side — NEVER trust body.userId!
+    const serverUid = String(process.env.NOVA_OWNER_ID || 'owner').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'owner';
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(serverUid, process.env, { secure: isHttps }));
     res.statusCode = 200;
-    res.end(JSON.stringify({ ok: true, authenticated: true, userId: uid }));
+    res.end(JSON.stringify({ ok: true, authenticated: true, userId: serverUid }));
     return;
   }
 

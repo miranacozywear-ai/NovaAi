@@ -105,10 +105,10 @@ async function handler(req, res) {
 
   const rl = await checkDistributedRateLimit(req, { scope: 'agent', limit: 30, windowSec: 60, userId: access.userId }, process.env);
   if (!rl.allowed) {
-    res.statusCode = 429;
-    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.statusCode = rl.failClosed ? 503 : 429;
+    if (rl.retryAfterSec) res.setHeader('Retry-After', String(rl.retryAfterSec));
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ ok: false, error: 'Batas permintaan /api/agent tercapai (30/menit). Coba lagi sebentar.' }));
+    res.end(JSON.stringify({ ok: false, error: rl.error || 'Batas permintaan /api/agent tercapai (30/menit). Coba lagi sebentar.' }));
     return;
   }
 
@@ -130,7 +130,7 @@ async function handler(req, res) {
       isAgentRun: body.action === 'plan'
     }, process.env);
     if (!quota.allowed) {
-      res.statusCode = 429;
+      res.statusCode = quota.failClosed ? 503 : 429;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ ok: false, error: quota.error, quota }));
       return;
