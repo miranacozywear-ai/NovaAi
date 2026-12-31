@@ -35,26 +35,37 @@ function detectHardwareProfile() {
     }
   } catch (e) {}
 
+  let freeStorageGB = null;
+  let totalStorageGB = null;
+  try {
+    if (typeof fs.statfsSync === 'function') {
+      const rootDrive = os.platform() === 'win32' ? (process.env.SystemDrive || 'C:') + '\\' : '/';
+      const st = fs.statfsSync(rootDrive);
+      totalStorageGB = Number(((st.blocks * st.bsize) / (1024 ** 3)).toFixed(1));
+      freeStorageGB = Number(((st.bavail * st.bsize) / (1024 ** 3)).toFixed(1));
+    }
+  } catch (e) {}
+
   let recommendedModel = 'qwen2.5:1.5b';
   let tier = 'balanced-cpu';
   let rationale = '';
 
-  if (totalMemGB < 6) {
+  if (totalMemGB < 6 || (freeStorageGB !== null && freeStorageGB < 4)) {
     recommendedModel = 'qwen2.5:0.5b';
     tier = 'ultra-light';
-    rationale = `RAM ${totalMemGB} GB terbatas — pilih qwen2.5:0.5b (~400 MB) agar laptop tetap responsif.`;
+    rationale = `RAM ${totalMemGB} GB / Storage bebas ${freeStorageGB ?? '?'} GB terbatas — pilih qwen2.5:0.5b (~400 MB) agar laptop tetap responsif.`;
   } else if (totalMemGB < 12 || (!hasDiscreteGpu && cpuCores <= 4)) {
     recommendedModel = 'qwen2.5:1.5b';
     tier = 'cpu-laptop-optimal';
-    rationale = `RAM ${totalMemGB} GB, ${cpuCores} core CPU${hasDiscreteGpu ? '' : ' (CPU-only)'} — qwen2.5:1.5b (~1.0 GB) cepat untuk bahasa Indonesia, ringkas, dan tidak membebani RAM.`;
+    rationale = `RAM ${totalMemGB} GB, ${cpuCores} core CPU${hasDiscreteGpu ? '' : ' (CPU-only)'}, Storage bebas ${freeStorageGB ?? '?'} GB — qwen2.5:1.5b (~1.0 GB) cepat untuk bahasa Indonesia, ringkas, dan tidak membebani RAM.`;
   } else if (totalMemGB < 20 && !hasDiscreteGpu) {
     recommendedModel = 'qwen2.5:3b';
     tier = 'cpu-mid';
-    rationale = `RAM ${totalMemGB} GB dengan ${cpuCores} core CPU — qwen2.5:3b (~1.9 GB) seimbang antara kualitas dan kecepatan.`;
+    rationale = `RAM ${totalMemGB} GB dengan ${cpuCores} core CPU, Storage bebas ${freeStorageGB ?? '?'} GB — qwen2.5:3b (~1.9 GB) seimbang antara kualitas dan kecepatan.`;
   } else {
     recommendedModel = 'gemma3:4b';
     tier = 'high-capacity';
-    rationale = `RAM ${totalMemGB} GB${hasDiscreteGpu ? ' + GPU ' + gpuName : ''} — mampu menjalankan gemma3:4b (~3.3 GB) dengan lancar.`;
+    rationale = `RAM ${totalMemGB} GB${hasDiscreteGpu ? ' + GPU ' + gpuName : ''}, Storage bebas ${freeStorageGB ?? '?'} GB — mampu menjalankan gemma3:4b (~3.3 GB) dengan lancar.`;
   }
 
   return {
@@ -64,6 +75,8 @@ function detectHardwareProfile() {
     cpuCores,
     totalMemGB,
     freeMemGB,
+    totalStorageGB,
+    freeStorageGB,
     hasDiscreteGpu,
     gpuName: gpuName || 'Tidak terdeteksi (CPU mode)',
     tier,

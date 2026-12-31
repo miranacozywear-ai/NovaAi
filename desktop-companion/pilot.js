@@ -25,7 +25,12 @@ const SAFE_KEYS = Object.freeze({
   PGDN: '{PGDN}'
 });
 
-const ALLOWED_KINDS = new Set(['focus_window', 'open_url', 'type_text', 'press_key']);
+const ALLOWED_KINDS = new Set(['focus_window', 'open_url', 'type_text', 'press_key', 'mouse_click']);
+
+const BLOCKED_TARGET_PROCESSES = new Set([
+  'powershell', 'pwsh', 'cmd', 'regedit', 'taskmgr', 'mmc',
+  'msiexec', 'conhost', 'windowsterminal', 'wt', 'secpol', 'gpedit'
+]);
 
 function escapePsSingle(str) {
   return String(str || '').replace(/'/g, "''");
@@ -137,6 +142,27 @@ function normalizePilotAction(args = {}) {
     };
   }
 
+  if (kind === 'mouse_click') {
+    const x = Number(src.x);
+    const y = Number(src.y);
+    const button = String(src.button || 'left').toLowerCase().trim();
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x > 7680 || y > 4320) {
+      throw new Error('Keamanan NOVA Pilot: koordinat mouse_click (x, y) harus integer valid di dalam batas layar.');
+    }
+    if (button !== 'left' && button !== 'right') {
+      throw new Error('Keamanan NOVA Pilot: button mouse_click hanya boleh "left" atau "right".');
+    }
+    return {
+      kind,
+      targetWindowTitle,
+      expectedPid,
+      expectedProcessName,
+      x,
+      y,
+      button
+    };
+  }
+
   throw new Error('Aksi Pilot tidak valid.');
 }
 
@@ -162,6 +188,9 @@ function formatPilotPreview(args = {}) {
   }
   if (norm.kind === 'press_key') {
     return `NOVA Pilot [press_key]: menekan tombol aman "${norm.actualKey}" (token ${norm.sendKeysToken}) ke ${targetParts.join(' & ')}. Verifikasi ganda PID + judul window dilakukan sebelum dan tepat saat eksekusi.`;
+  }
+  if (norm.kind === 'mouse_click') {
+    return `NOVA Pilot [mouse_click]: klik ${norm.button} pada koordinat (${norm.x}, ${norm.y}) di ${targetParts.join(' & ')}. Verifikasi ganda PID + judul window + proses aman dilakukan sebelum dan tepat saat eksekusi.`;
   }
   return `NOVA Pilot [${norm.kind}]`;
 }
@@ -267,6 +296,9 @@ async function verifyForegroundTarget(args = {}, { signal, registerChild, getFor
   }
   if (expectedTitle && !actualTitle.toLowerCase().includes(expectedTitle.toLowerCase())) {
     throw new Error(`Verifikasi target window gagal! Foreground aktif: "${actualTitle}" (PID ${actualPid}), diharapkan mengandung "${expectedTitle}" (PID ${expectedPid || '-'}). Aksi dibatalkan.`);
+  }
+  if (BLOCKED_TARGET_PROCESSES.has(actualProc.toLowerCase())) {
+    throw new Error(`Keamanan NOVA Pilot: target aplikasi "${actualProc}" (PID ${actualPid}) termasuk proses sistem/shell yang diblokir.`);
   }
   if (expectedProcessName && actualProc.toLowerCase() !== expectedProcessName.toLowerCase()) {
     throw new Error(`Verifikasi nama proses gagal! Foreground aktif: "${actualProc}" (PID ${actualPid}), diharapkan: "${expectedProcessName}". Aksi dibatalkan.`);
@@ -397,6 +429,36 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
         verifiedPreExec: true,
         verifiedAtExecution: true
       }
+    };
+  }
+
+  if (norm.kind === 'mouse_click') {
+    await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
+    const safeTitle = escapePsSingle(norm.targetWindowTitle.toLowerCase());
+    const downFlag = norm.button === 'right' ? '0x0008' : '0x0002';
+    const upFlag = norm.button === 'right' ? '0x0010' : '0x0004';
+    const atomicMousePs = [
+      "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class NovaMouse { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo); }' -ErrorAction SilentlyContinue;",
+      '$h = [NovaMouse]::GetForegroundWindow();',
+      '$sb = New-Object System.Text.StringBuilder 512;',
+      '[void][NovaMouse]::GetWindowText($h, $sb, 512);',
+      '[uint32]$p = 0; [void][NovaMouse]::GetWindowThreadProcessId($h, [ref]$p);',
+      '$title = $sb.ToString();',
+      `if ([int]$p -ne ${norm.expectedPid}) { Write-Error "TOCTOU_ABORT: Foreground PID berubah menjadi $p (diharapkan ${norm.expectedPid}) tepat saat klik."; exit 2 }`,
+      `if (-not $title.ToLowerInvariant().Contains('${safeTitle}')) { Write-Error "TOCTOU_ABORT: Foreground window berubah menjadi '$title' tepat saat klik."; exit 3 }`,
+      `[void][NovaMouse]::SetCursorPos(${norm.x}, ${norm.y});`,
+      `[NovaMouse]::mouse_event(${downFlag}, 0, 0, 0, [UIntPtr]::Zero);`,
+      `[NovaMouse]::mouse_event(${upFlag}, 0, 0, 0, [UIntPtr]::Zero);`,
+      '@{ pid = [int]$p; title = $title; verifiedAtExecution = $true } | ConvertTo-Json -Compress'
+    ].join(' ');
+    const rawExec = await execPsFn(atomicMousePs, { timeout: 6000, signal, registerChild });
+    let verifiedFg = { pid: norm.expectedPid, title: norm.targetWindowTitle };
+    try { const parsed = JSON.parse(rawExec || '{}'); if (parsed.pid) verifiedFg = parsed; } catch (e) {}
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Klik mouse ${norm.button} (${norm.x}, ${norm.y}) terverifikasi pada "${verifiedFg.title}" (PID ${verifiedFg.pid}).`,
+      data: { kind: norm.kind, x: norm.x, y: norm.y, button: norm.button, targetPid: verifiedFg.pid, targetTitle: verifiedFg.title, verifiedAtExecution: true }
     };
   }
 

@@ -147,8 +147,8 @@ const TOOL_SCHEMAS = Object.freeze({
   'pilot.inspectScreen': { allowedKeys: [] },
   'pilot.screenshot': { allowedKeys: [] },
   'pilot.action': {
-    allowedKeys: ['kind', 'windowTitle', 'targetWindowTitle', 'expectedPid', 'expectedProcessName', 'url', 'text', 'key'],
-    maxLen: { kind: 32, windowTitle: 80, targetWindowTitle: 80, expectedPid: 12, expectedProcessName: 64, url: 400, text: 200, key: 16 }
+    allowedKeys: ['kind', 'windowTitle', 'targetWindowTitle', 'expectedPid', 'expectedProcessName', 'url', 'text', 'key', 'x', 'y', 'button'],
+    maxLen: { kind: 32, windowTitle: 80, targetWindowTitle: 80, expectedPid: 12, expectedProcessName: 64, url: 400, text: 200, key: 16, x: 8, y: 8, button: 8 }
   },
   'network.optimize': { allowedKeys: ['action'], maxLen: { action: 32 } }
 });
