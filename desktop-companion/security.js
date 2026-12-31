@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const SENSITIVE_TOOLS = new Set([
   'files.write',
@@ -23,7 +24,8 @@ const SENSITIVE_TOOLS = new Set([
   'scheduler.add',
   'scheduler.remove',
   'pilot.screenshot',
-  'pilot.action'
+  'pilot.action',
+  'network.optimize'
 ]);
 
 const SAFE_SCHEDULE_ACTIONS = new Set([
@@ -382,15 +384,24 @@ function createSecurityManager(baseStateDir) {
     let killedChildren = 0;
     for (const child of activeChildren) {
       try {
-        if (!child.killed) {
-          child.kill('SIGKILL');
+        if (!child.killed && child.pid) {
+          if (os.platform() === 'win32') {
+            try {
+              // Kill entire Windows process tree (parent + all grandchildren!)
+              execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
+            } catch (e) {
+              try { child.kill('SIGKILL'); } catch (e2) {}
+            }
+          } else {
+            try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { child.kill('SIGKILL'); }
+          }
           killedChildren++;
         }
       } catch (e) {}
     }
     activeChildren.clear();
 
-    logAudit({ action: 'emergency.stop', status: 'halted', detail: `${reason} (${abortedInFlight} request & ${killedChildren} child process dihentikan)` });
+    logAudit({ action: 'emergency.stop', status: 'halted', detail: `${reason} (${abortedInFlight} request & ${killedChildren} process tree dihentikan)` });
     return { halted: true, abortedInFlight, killedChildren, reason };
   }
 

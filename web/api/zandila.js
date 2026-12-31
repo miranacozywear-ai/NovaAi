@@ -3,7 +3,7 @@
 // Nova AI + Zandila Dual-Mode Backend (Auto-detects Google Sheets DB when configured)
 const crypto = require('crypto');
 const { getServiceAccountConfig, readCatalog, appendFeedbackRow, readFeedbackRows } = require('../lib/sheets');
-const { checkServerlessRateLimit } = require('../lib/guard');
+const { checkDistributedRateLimit, consumeAccountQuota, checkOptionalApiAccess } = require('../lib/guard');
 const {
   TTS_VOICES,
   DEFAULT_MODELS,
@@ -622,7 +622,15 @@ async function handler(req, res) {
     return;
   }
 
-  const rl = checkServerlessRateLimit(req, { scope: 'zandila', limit: 45, windowMs: 60000 });
+  const access = checkOptionalApiAccess(req, process.env);
+  if (!access.ok) {
+    res.statusCode = 401;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: access.error }));
+    return;
+  }
+
+  const rl = await checkDistributedRateLimit(req, { scope: 'zandila', limit: 45, windowSec: 60, userId: access.userId }, process.env);
   if (!rl.allowed) {
     res.statusCode = 429;
     res.setHeader('Retry-After', String(rl.retryAfterSec));
@@ -639,6 +647,16 @@ async function handler(req, res) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({ ok: false, error: e.message || 'Permintaan tidak valid.' }));
     return;
+  }
+
+  if (body && (body.fn === 'tanyaZandila' || body.fn === 'suaraZandilaV36' || body.fn === 'tokenSuaraLiveV36')) {
+    const quota = await consumeAccountQuota(req, { userId: access.userId, estimatedTokens: 2000 }, process.env);
+    if (!quota.allowed) {
+      res.statusCode = 429;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: false, error: quota.error, quota }));
+      return;
+    }
   }
 
   const result = await handleRpc(body, process.env, fetch);

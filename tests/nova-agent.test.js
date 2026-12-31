@@ -7,7 +7,8 @@ const path = require('path');
 
 const { routeModel } = require('../web/lib/router');
 const { safeEvaluateMath, hardenStep, createAgentPlan, validateToolArgsSchema, executeCloudStep } = require('../web/lib/agent');
-const { checkServerlessRateLimit, checkOptionalApiAccess, resetRateLimitsForTest } = require('../web/lib/guard');
+const { checkServerlessRateLimit, checkDistributedRateLimit, consumeAccountQuota, checkOptionalApiAccess, resetRateLimitsForTest } = require('../web/lib/guard');
+const { signSession, verifySessionToken, buildSessionCookieHeader, verifyOwnerPasscode } = require('../web/lib/auth');
 const agentApi = require('../web/api/agent');
 const zandilaApi = require('../web/api/zandila');
 const { createCompanionServer } = require('../desktop-companion/server');
@@ -259,17 +260,59 @@ async function runTests() {
       assert.match(hijack.error, /user\/sesi/i);
     });
 
-    await test('Emergency Stop actively kills running child processes & stops schedules', async () => {
-      const dummyChild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { windowsHide: true });
-      security.registerChildProcess(dummyChild);
+    await test('Emergency Stop kills entire Windows process tree (parent + grandchild)', async () => {
+      const pidFile = path.join(tmpState, 'grandchild.pid');
+      const script = `const { spawn } = require('child_process'); const fs = require('fs'); const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { windowsHide: true }); fs.writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid)); setTimeout(() => {}, 25000);`;
+      const parentChild = spawn(process.execPath, ['-e', script], { windowsHide: true });
+      security.registerChildProcess(parentChild);
+      // Wait up to 2s for grandchild PID file to appear
+      for (let i = 0; i < 20 && !fs.existsSync(pidFile); i++) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      assert.ok(fs.existsSync(pidFile), 'Grandchild process should have started');
+      const gcPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      assert.ok(gcPid > 0);
+
       const stopRes = await (await fetch(baseUrl + '/api/emergency-stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
-        body: JSON.stringify({ reason: 'Uji kill child process' })
+        body: JSON.stringify({ reason: 'Uji kill process tree Windows' })
       })).json();
       assert.strictEqual(stopRes.ok, true);
       assert.ok(stopRes.data.killedChildren >= 1);
+
+      await new Promise(r => setTimeout(r, 250));
+      let gcAlive = true;
+      try { process.kill(gcPid, 0); } catch (e) { gcAlive = false; }
+      assert.strictEqual(gcAlive, false, 'Grandchild PID must be terminated by Windows process-tree kill');
+
       await fetch(baseUrl + '/api/resume', { method: 'POST', headers: { 'X-Nova-Token': token } });
+    });
+
+    await test('NOVA Network Optimizer blocks unapproved run and executes Before/After flush_dns when approved', async () => {
+      const unapproved = await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'network.optimize', args: { action: 'flush_dns' } })
+      });
+      assert.strictEqual(unapproved.status, 403);
+
+      const prev = await (await fetch(baseUrl + '/api/tools/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token, 'X-Nova-Session': 'net-opt-sess', 'X-Nova-User': 'owner' },
+        body: JSON.stringify({ tool: 'network.optimize', args: { action: 'flush_dns' } })
+      })).json();
+      assert.strictEqual(prev.ok, true);
+
+      const exec = await (await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token, 'X-Nova-Session': 'net-opt-sess', 'X-Nova-User': 'owner' },
+        body: JSON.stringify({ tool: 'network.optimize', approved: true, approvalId: prev.data.approvalId })
+      })).json();
+      assert.strictEqual(exec.ok, true);
+      assert.ok(exec.data.data.comparison.before);
+      assert.ok(exec.data.data.comparison.after);
+      assert.match(exec.data.output, /Sebelum:.*Sesudah:/);
     });
 
     await test('Offline zero-cloud-traffic test: Ollama local chat sends 0 bytes to cloud', async () => {
@@ -444,6 +487,49 @@ async function runTests() {
 
     assert.strictEqual(checkOptionalApiAccess({ headers: {} }, { NOVA_API_ACCESS_TOKEN: 'secret123' }).ok, false);
     assert.strictEqual(checkOptionalApiAccess({ headers: { 'x-nova-api-key': 'secret123' } }, { NOVA_API_ACCESS_TOKEN: 'secret123' }).ok, true);
+  });
+
+  console.log('\n=== 6. Server-Side HttpOnly Auth, Distributed Redis & Per-Account Quotas ===');
+  await test('Signed HttpOnly SameSite=Strict session cookie verifies valid tokens & rejects tampered cookies', () => {
+    const env = { NOVA_SESSION_SECRET: 'super-secret-signing-key-2026', NOVA_OWNER_PASSCODE: 'nova-pass-99' };
+    assert.strictEqual(verifyOwnerPasscode('wrong', env).ok, false);
+    assert.strictEqual(verifyOwnerPasscode('nova-pass-99', env).ok, true);
+
+    const cookie = buildSessionCookieHeader('adam', env, { secure: true });
+    assert.match(cookie, /HttpOnly/i);
+    assert.match(cookie, /SameSite=Strict/i);
+    assert.match(cookie, /Secure/i);
+
+    const tok = signSession({ uid: 'adam', role: 'owner', exp: Date.now() + 60000 }, env);
+    assert.strictEqual(verifySessionToken(tok, env).uid, 'adam');
+    assert.strictEqual(verifySessionToken(tok + 'tamper', env), null);
+  });
+
+  await test('Per-account daily quota enforces call, token & agent-run caps', async () => {
+    resetRateLimitsForTest();
+    const env = { NOVA_DAILY_CALL_LIMIT: '2', NOVA_DAILY_TOKEN_LIMIT: '5000', NOVA_DAILY_AGENT_LIMIT: '1' };
+    const req = { headers: { 'x-forwarded-for': '198.51.100.5' } };
+    const q1 = await consumeAccountQuota(req, { userId: 'adam', estimatedTokens: 2000, isAgentRun: true }, env);
+    assert.strictEqual(q1.allowed, true);
+    const q2 = await consumeAccountQuota(req, { userId: 'adam', estimatedTokens: 2000, isAgentRun: true }, env);
+    assert.strictEqual(q2.allowed, false); // agent run limit = 1 exceeded!
+  });
+
+  await test('Distributed Upstash Redis rate limiter uses pipeline & blocks when over limit', async () => {
+    let count = 0;
+    const mockRedisFetch = async (url, opts) => {
+      assert.match(url, /\/pipeline$/);
+      count++;
+      return { ok: true, json: async () => [{ result: count }, { result: 1 }] };
+    };
+    const env = { UPSTASH_REDIS_REST_URL: 'https://fake-upstash.example', UPSTASH_REDIS_REST_TOKEN: 'tok' };
+    const req = { headers: { 'x-forwarded-for': '198.51.100.8' } };
+    const r1 = await checkDistributedRateLimit(req, { scope: 'agent', limit: 1, windowSec: 60 }, env, mockRedisFetch);
+    assert.strictEqual(r1.allowed, true);
+    assert.strictEqual(r1.backend, 'upstash-redis');
+    const r2 = await checkDistributedRateLimit(req, { scope: 'agent', limit: 1, windowSec: 60 }, env, mockRedisFetch);
+    assert.strictEqual(r2.allowed, false);
+    assert.strictEqual(r2.backend, 'upstash-redis');
   });
 
   console.log(`\nALL ${passed} TESTS PASSED!\n`);

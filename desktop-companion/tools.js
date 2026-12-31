@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
-const { runNetworkDiagnostics } = require('./network');
+const { runNetworkDiagnostics, runNetworkOptimize } = require('./network');
 const { inspectScreen, captureScreenshot, executePilotAction } = require('./pilot');
 
 const SAFE_APPS = Object.freeze({
@@ -183,7 +183,9 @@ function buildPreview(tool, args = {}, security) {
     case 'pilot.screenshot':
       return 'Mengambil tangkapan layar lokal untuk verifikasi visual NOVA Pilot (tersimpan di ~/.nova-companion/captures/).';
     case 'pilot.action':
-      return `NOVA Pilot akan menjalankan aksi UI "${args.kind || 'unknown'}" pada jendela "${args.windowTitle || '-'}".`;
+      return `NOVA Pilot akan menjalankan aksi UI "${args.kind || 'unknown'}" pada jendela "${args.windowTitle || args.url || '-'}".`;
+    case 'network.optimize':
+      return `NOVA Network Optimizer akan menjalankan "${args.action || 'flush_dns'}" lokal + membandingkan latency sebelum & sesudah (tanpa mengubah router).`;
     default:
       return `Menjalankan tool ${tool} secara aman.`;
   }
@@ -204,6 +206,12 @@ async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl 
 
     case 'network.diagnostics': {
       const res = await runNetworkDiagnostics({ signal });
+      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
+      return { ...res, ms: Date.now() - t0 };
+    }
+
+    case 'network.optimize': {
+      const res = await runNetworkOptimize(args, { signal, registerChild: security.registerChildProcess });
       security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
       return { ...res, ms: Date.now() - t0 };
     }

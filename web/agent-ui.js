@@ -15,8 +15,12 @@
     LEGACY_TOKEN_LOCAL: 'nova_companion_token_v1'
   };
 
-  // Security hygiene: immediately purge any legacy token from persistent localStorage!
+  // Security hygiene: purge legacy tokens from BOTH localStorage AND sessionStorage!
+  // Token lives strictly in private JS closure RAM only (mitigates storage-scraping XSS).
   try { localStorage.removeItem(KEYS.LEGACY_TOKEN_LOCAL); } catch (e) {}
+  try { sessionStorage.removeItem(KEYS.COMPANION_TOKEN_SESSION); } catch (e) {}
+
+  let _companionTokenMemory = '';
 
   const SESSION_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
     ? crypto.randomUUID()
@@ -27,12 +31,13 @@
     tab: 'agent',
     policy: localStorage.getItem(KEYS.POLICY) || 'auto',
     companionUrl: localStorage.getItem(KEYS.COMPANION_URL) || 'http://127.0.0.1:47821',
-    companionToken: (function () { try { return sessionStorage.getItem(KEYS.COMPANION_TOKEN_SESSION) || ''; } catch (e) { return ''; } })(),
     lnaPermission: 'unknown', // 'granted' | 'prompt' | 'denied' | 'revoked' | 'unsupported' | 'unknown'
     companionConnected: false,
     companionHalted: false,
     diagnostics: null,
     networkDiag: null,
+    networkOptResult: null,
+    authStatus: null,
     schedules: [],
     audit: [],
     memories: loadMemories(),
@@ -104,7 +109,7 @@
   }
 
   async function apiCompanion(path, { method = 'GET', body = null } = {}) {
-    if (!state.companionToken) throw new Error('Pairing Token Desktop Companion belum diisi.');
+    if (!_companionTokenMemory) throw new Error('Pairing Token Desktop Companion belum diisi.');
     if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
       throw new Error('Izin Local Network Access ditolak/dicabut oleh browser. Aktifkan kembali di Pengaturan Situs browser.');
     }
@@ -112,7 +117,7 @@
     const opts = {
       method,
       headers: {
-        'X-Nova-Token': state.companionToken,
+        'X-Nova-Token': _companionTokenMemory,
         'X-Nova-Session': SESSION_ID,
         'X-Nova-User': 'owner'
       }
@@ -137,7 +142,7 @@
   }
 
   async function refreshCompanion(silent = true) {
-    if (!state.companionToken) {
+    if (!_companionTokenMemory) {
       state.companionConnected = false;
       state.diagnostics = null;
       updateHeaderBadge();
@@ -639,14 +644,14 @@
         </div>
         <div class="nh-row">
           <span class="nh-tag ${lnaCls}">${esc(lnaLabel)}</span>
-          <span class="nh-tag">Token: Session-Only (Non-localStorage)</span>
+          <span class="nh-tag risk-low">Token: RAM-Only Closure (Non-Storage)</span>
         </div>
         ${(state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') ? `
           <div class="nh-output" style="color:#ef4444;">Akses Local Network ditolak/dicabut oleh browser. Buka ikon pengaturan situs di bilah alamat browser → izinkan <strong>Local Network Access</strong>, lalu klik Hubungkan lagi.</div>
         ` : ''}
-        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Token hanya disimpan di memori sesi tab (<code>sessionStorage</code>), tidak di <code>localStorage</code> dan tidak pernah dikirim ke cloud.</div>
+        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Token hanya disimpan di RAM closure privat (tidak di <code>localStorage</code> maupun <code>sessionStorage</code>) dan tidak pernah dikirim ke cloud.</div>
         <input class="nh-input" id="nhCompUrl" value="${esc(state.companionUrl)}" placeholder="http://127.0.0.1:47821" />
-        <input class="nh-input" id="nhCompToken" type="password" value="${esc(state.companionToken)}" placeholder="Tempel Pairing Token (nova_...)" />
+        <input class="nh-input" id="nhCompToken" type="password" value="" placeholder="${_companionTokenMemory ? '•••••••• (Tersimpan di RAM sesi ini)' : 'Tempel Pairing Token (nova_...)'}" />
         <div class="nh-row">
           <button type="button" class="nh-btn primary" id="nhCompConnect">Hubungkan &amp; Uji</button>
           <button type="button" class="nh-btn" id="nhCompDisconnect">Putuskan</button>
@@ -664,18 +669,25 @@
           <div class="nh-muted"><strong>Folder Diizinkan:</strong> ${(d.allowedDirs || []).map(esc).join(', ')}</div>
         </div>
         <div class="nh-card">
-          <div class="nh-card-head"><span>NOVA Network Diagnostic (Read-Only)</span><button type="button" class="nh-btn" id="nhNetRunBtn">Cek Jaringan</button></div>
-          <div class="nh-muted">Memeriksa Wi-Fi, gateway, ping, packet loss, link speed &amp; interferensi tanpa mengubah pengaturan router.</div>
+          <div class="nh-card-head">
+            <span>NOVA Network Optimizer</span>
+            <div class="nh-row">
+              <button type="button" class="nh-btn" id="nhNetRunBtn">1. Diagnosis (Read-Only)</button>
+              <button type="button" class="nh-btn primary" id="nhNetOptBtn">2. Optimasi DNS (Approval)</button>
+            </div>
+          </div>
+          <div class="nh-muted">Diagnosis Wi-Fi, gateway, ping, packet loss, link speed &amp; interferensi, lalu optimasi lokal aman dengan perbandingan sebelum-sesudah (tidak pernah mengubah router otomatis).</div>
           ${state.networkDiag ? `<div class="nh-output">${esc(state.networkDiag)}</div>` : ''}
+          ${state.networkOptResult ? `<div class="nh-output" style="border:1px solid rgba(16,185,129,0.4);">${esc(state.networkOptResult)}</div>` : ''}
         </div>
       ` : ''}
     `;
     document.getElementById('nhCompConnect').addEventListener('click', async () => {
       const msg = document.getElementById('nhCompMsg');
       state.companionUrl = document.getElementById('nhCompUrl').value.trim() || 'http://127.0.0.1:47821';
-      state.companionToken = document.getElementById('nhCompToken').value.trim();
+      const typedTok = document.getElementById('nhCompToken').value.trim();
+      if (typedTok) _companionTokenMemory = typedTok;
       localStorage.setItem(KEYS.COMPANION_URL, state.companionUrl);
-      try { sessionStorage.setItem(KEYS.COMPANION_TOKEN_SESSION, state.companionToken); } catch (e) {}
       await probeLocalNetworkPermission();
       msg.textContent = 'Menghubungkan ke 127.0.0.1…';
       try {
@@ -684,10 +696,9 @@
       } catch (e) { msg.textContent = 'Gagal: ' + e.message; }
     });
     document.getElementById('nhCompDisconnect').addEventListener('click', () => {
-      state.companionToken = '';
+      _companionTokenMemory = '';
       state.companionConnected = false;
       state.diagnostics = null;
-      try { sessionStorage.removeItem(KEYS.COMPANION_TOKEN_SESSION); } catch (e) {}
       updateHeaderBadge();
       renderHub();
     });
@@ -696,17 +707,31 @@
       btn.disabled = true; btn.textContent = 'Memeriksa…';
       try {
         const res = await apiCompanion('/api/network');
-        state.networkDiag = res.output + (res.data?.notes?.length ? '\nCatatan: ' + res.data.notes.join(' ') : '');
+        const recs = (res.data?.recommendations || []).map(r => '• ' + r.title + ': ' + r.reason).join('\n');
+        state.networkDiag = res.output + (recs ? '\n\nRekomendasi:\n' + recs : '');
         renderHub();
       } catch (e) { alert('Gagal cek jaringan: ' + e.message); }
-      finally { btn.disabled = false; btn.textContent = 'Cek Jaringan'; }
+      finally { btn.disabled = false; btn.textContent = '1. Diagnosis (Read-Only)'; }
+    });
+    document.getElementById('nhNetOptBtn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('nhNetOptBtn');
+      btn.disabled = true; btn.textContent = 'Preview…';
+      try {
+        const prev = await apiCompanion('/api/tools/preview', { method: 'POST', body: { tool: 'network.optimize', args: { action: 'flush_dns' } } });
+        if (!confirm('Persetujuan Optimasi Jaringan:\n' + prev.data.preview)) return;
+        btn.textContent = 'Mengoptimasi…';
+        const exec = await apiCompanion('/api/tools/execute', { method: 'POST', body: { tool: 'network.optimize', approved: true, approvalId: prev.data.approvalId } });
+        state.networkOptResult = exec.data.output;
+        await refreshCompanion(true);
+        renderHub();
+      } catch (e) { alert('Optimasi jaringan gagal: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = '2. Optimasi DNS (Approval)'; }
     });
     document.getElementById('nhCompRevoke')?.addEventListener('click', async () => {
       try {
         const r = await apiCompanion('/api/auth/revoke', { method: 'POST' });
-        state.companionToken = '';
+        _companionTokenMemory = '';
         state.companionConnected = false;
-        try { sessionStorage.removeItem(KEYS.COMPANION_TOKEN_SESSION); } catch (e) {}
         alert(r.message);
         updateHeaderBadge();
         renderHub();

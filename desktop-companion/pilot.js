@@ -75,6 +75,16 @@ async function captureScreenshot(security, { signal } = {}) {
   };
 }
 
+const SAFE_KEYS = Object.freeze({
+  ENTER: '{ENTER}',
+  TAB: '{TAB}',
+  ESC: '{ESC}',
+  UP: '{UP}',
+  DOWN: '{DOWN}',
+  PGUP: '{PGUP}',
+  PGDN: '{PGDN}'
+});
+
 async function executePilotAction(args = {}, security, { signal } = {}) {
   if (!security.config.pilotEnabled) {
     throw new Error('NOVA Pilot belum diaktifkan. Ubah "pilotEnabled": true di ~/.nova-companion/config.json untuk memberi izin kontrol UI.');
@@ -87,7 +97,31 @@ async function executePilotAction(args = {}, security, { signal } = {}) {
     await runPs(ps, { timeout: 5000, signal });
     return { ok: true, tool: 'pilot.action', output: `Fokus jendela dialihkan ke "${title}".`, data: { kind, title } };
   }
-  throw new Error('Aksi Pilot tidak didukung atau dibatasi demi keamanan (didukung: focus_window).');
+  if (kind === 'open_url') {
+    const url = String(args.url || '').trim();
+    if (!/^https:\/\//i.test(url) || url.length > 400) {
+      throw new Error('open_url hanya mengizinkan tautan https:// yang valid.');
+    }
+    const safeUrl = url.replace(/'/g, "''");
+    await runPs(`Start-Process '${safeUrl}'`, { timeout: 5000, signal });
+    return { ok: true, tool: 'pilot.action', output: `Browser diarahkan ke ${url}.`, data: { kind, url } };
+  }
+  if (kind === 'type_text') {
+    // Strip SendKeys special modifier characters (+ ^ % ~ ( ) { }) so no unintended shortcuts can fire!
+    const text = String(args.text || '').replace(/[+^%~(){}\r\n'"`$]/g, '').trim().slice(0, 200);
+    if (!text) throw new Error('text wajib diisi (karakter teks biasa tanpa shortcut).');
+    const ps = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${text}')`;
+    await runPs(ps, { timeout: 5000, signal });
+    return { ok: true, tool: 'pilot.action', output: `Teks (${text.length} karakter) dikirim ke jendela aktif.`, data: { kind, length: text.length } };
+  }
+  if (kind === 'press_key') {
+    const key = String(args.key || '').toUpperCase().trim();
+    if (!SAFE_KEYS[key]) throw new Error('Tombol tidak diizinkan (hanya: ' + Object.keys(SAFE_KEYS).join(', ') + ').');
+    const ps = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${SAFE_KEYS[key]}')`;
+    await runPs(ps, { timeout: 5000, signal });
+    return { ok: true, tool: 'pilot.action', output: `Tombol aman ${key} ditekan.`, data: { kind, key } };
+  }
+  throw new Error('Aksi Pilot tidak didukung (didukung: focus_window, open_url, type_text, press_key).');
 }
 
 module.exports = {

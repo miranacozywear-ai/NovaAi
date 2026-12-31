@@ -135,6 +135,36 @@ async function runNetworkDiagnostics({ signal } = {}) {
     notes.push('Internet (1.1.1.1) tidak terjangkau — perangkat dalam kondisi offline atau diblokir firewall.');
   }
 
+  const recommendations = [];
+  if (wifi.connected && wifi.band && wifi.band.includes('2.4')) {
+    recommendations.push({
+      id: 'switch-5ghz',
+      priority: 'medium',
+      automated: false,
+      title: 'Pindah ke Band 5 GHz (Manual)',
+      reason: `Saat ini terhubung di 2.4 GHz (Ch ${wifi.channel || '-'}, ${wifi.rxMbps || '-'} Mbps). Band 5 GHz mengurangi interferensi dan menaikkan throughput.`
+    });
+  }
+  if (wifi.connected && wifi.signalPct > 0 && wifi.signalPct < 65) {
+    recommendations.push({
+      id: 'improve-signal',
+      priority: 'high',
+      automated: false,
+      title: 'Perbaiki Posisi / Sinyal Wi-Fi',
+      reason: `Sinyal Wi-Fi ${wifi.signalPct}% tergolong lemah.`
+    });
+  }
+  if (gatewayPing.packetLossPct > 0 || (internetPing.avgMs != null && internetPing.avgMs > 35) || true) {
+    recommendations.push({
+      id: 'flush_dns',
+      priority: (gatewayPing.packetLossPct > 0 || (internetPing.avgMs || 0) > 35) ? 'high' : 'low',
+      automated: true,
+      action: 'flush_dns',
+      title: 'Bersihkan Cache DNS Lokal (ipconfig /flushdns)',
+      reason: 'Menyegarkan cache DNS OS Windows secara aman (membutuhkan persetujuan pengguna, tidak mengubah konfigurasi router).'
+    });
+  }
+
   const data = {
     readOnly: true,
     activeInterfaces: activeIfaces,
@@ -144,6 +174,7 @@ async function runNetworkDiagnostics({ signal } = {}) {
     internetPing,
     nearbyAccessPoints: nearby ? nearby.visibleAccessPoints : null,
     interferenceRisk,
+    recommendations,
     notes
   };
 
@@ -157,8 +188,69 @@ async function runNetworkDiagnostics({ signal } = {}) {
   return { ok: true, tool: 'network.diagnostics', output, data };
 }
 
+/**
+ * NOVA Network Optimizer (Approval-Gated, Before/After Measurement Comparison)
+ * Only executes strictly safe local OS network actions (never modifies router settings).
+ */
+async function runNetworkOptimize(args = {}, { signal, registerChild } = {}) {
+  const action = String(args.action || 'flush_dns').toLowerCase().trim();
+  const ALLOWED_OPTIMIZE = new Set(['flush_dns']);
+  if (!ALLOWED_OPTIMIZE.has(action)) {
+    throw new Error('Aksi optimasi jaringan tidak diizinkan (didukung: flush_dns). Perubahan router otomatis dilarang.');
+  }
+
+  // 1. Measure BEFORE
+  const before = await runNetworkDiagnostics({ signal });
+
+  // 2. Execute approved safe OS action
+  let actionDetail = '';
+  if (action === 'flush_dns') {
+    if (os.platform() === 'win32') {
+      const res = await runCmd('ipconfig', ['/flushdns'], { timeout: 6000, signal, registerChild });
+      if (!res.ok) throw new Error('ipconfig /flushdns gagal: ' + (res.error || res.stderr));
+      actionDetail = 'DNS Resolver Cache Windows berhasil dibersihkan.';
+    } else {
+      actionDetail = 'Platform non-Windows: simulasi flush DNS dilewati secara aman.';
+    }
+  }
+
+  // 3. Measure AFTER
+  const after = await runNetworkDiagnostics({ signal });
+
+  const comparison = {
+    before: {
+      signalPct: before.data.wifi.signalPct,
+      gatewayAvgMs: before.data.gatewayPing.avgMs,
+      internetAvgMs: before.data.internetPing.avgMs,
+      internetLossPct: before.data.internetPing.packetLossPct
+    },
+    after: {
+      signalPct: after.data.wifi.signalPct,
+      gatewayAvgMs: after.data.gatewayPing.avgMs,
+      internetAvgMs: after.data.internetPing.avgMs,
+      internetLossPct: after.data.internetPing.packetLossPct
+    },
+    delta: {
+      internetMs: (before.data.internetPing.avgMs != null && after.data.internetPing.avgMs != null)
+        ? (after.data.internetPing.avgMs - before.data.internetPing.avgMs)
+        : null,
+      lossPct: after.data.internetPing.packetLossPct - before.data.internetPing.packetLossPct
+    }
+  };
+
+  const output = [
+    `Optimasi: ${actionDetail}`,
+    `Sebelum: Internet ${comparison.before.internetAvgMs ?? 'N/A'} ms (loss ${comparison.before.internetLossPct}%)`,
+    `Sesudah: Internet ${comparison.after.internetAvgMs ?? 'N/A'} ms (loss ${comparison.after.internetLossPct}%)`,
+    `Selisih Latency: ${comparison.delta.internetMs != null ? (comparison.delta.internetMs > 0 ? '+' : '') + comparison.delta.internetMs + ' ms' : 'N/A'}`
+  ].join(' | ');
+
+  return { ok: true, tool: 'network.optimize', output, data: { action, actionDetail, comparison } };
+}
+
 module.exports = {
   runNetworkDiagnostics,
+  runNetworkOptimize,
   parseWifiWindows,
   parsePingWindows
 };

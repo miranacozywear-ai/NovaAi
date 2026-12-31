@@ -8,7 +8,7 @@
 const { routeModel, ROUTING_POLICIES } = require('../lib/router');
 const { createAgentPlan, executeCloudStep, verifyExecution, CLOUD_TOOLS, LOCAL_TOOLS, SENSITIVE_TOOLS } = require('../lib/agent');
 const { getApiKey } = require('../lib/gemini');
-const { checkServerlessRateLimit, checkOptionalApiAccess } = require('../lib/guard');
+const { checkDistributedRateLimit, consumeAccountQuota, checkOptionalApiAccess } = require('../lib/guard');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -103,7 +103,7 @@ async function handler(req, res) {
     return;
   }
 
-  const rl = checkServerlessRateLimit(req, { scope: 'agent', limit: 30, windowMs: 60000 });
+  const rl = await checkDistributedRateLimit(req, { scope: 'agent', limit: 30, windowSec: 60, userId: access.userId }, process.env);
   if (!rl.allowed) {
     res.statusCode = 429;
     res.setHeader('Retry-After', String(rl.retryAfterSec));
@@ -120,6 +120,21 @@ async function handler(req, res) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({ ok: false, error: e.message || 'JSON tidak valid.' }));
     return;
+  }
+
+  // Per-account daily Gemini call, token & agent-run quota guard
+  if (body.action === 'plan' || body.action === 'executeCloudStep' || body.action === 'verify') {
+    const quota = await consumeAccountQuota(req, {
+      userId: access.userId,
+      estimatedTokens: body.action === 'executeCloudStep' ? 2500 : 1800,
+      isAgentRun: body.action === 'plan'
+    }, process.env);
+    if (!quota.allowed) {
+      res.statusCode = 429;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: false, error: quota.error, quota }));
+      return;
+    }
   }
 
   const result = await handleAgentRequest(body, process.env, fetch);
