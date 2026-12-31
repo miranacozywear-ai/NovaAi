@@ -4,6 +4,7 @@
 // SECURITY: Intentionally imports ONLY gemini.js. Zero imports of sheets.js, query.js,
 // operator.js, or ZANDILA_WEB_TOKEN — physically impossible to access Toko Zandila database.
 const { generateText, getApiKey } = require('../lib/gemini');
+const { checkDistributedRateLimit, consumeAccountQuota, checkOptionalApiAccess } = require('../lib/guard');
 
 const MAX_BODY_BYTES = 16 * 1024;
 const ALLOWED_ORIGIN_RE = /^https?:\/\/(?:adam-aryadi-3d\.vercel\.app|adam-aryadi-3d-[a-z0-9-]+\.vercel\.app|www\.adamaryadibrand\.com|adamaryadibrand\.com|localhost(?::\d+)?|127\.0\.0\.1(?::\d+)?)$/i;
@@ -116,6 +117,31 @@ async function handler(req, res) {
     res.statusCode = 405;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({ ok: false, error: 'Metode tidak didukung.' }));
+    return;
+  }
+
+  const access = checkOptionalApiAccess(req, process.env);
+  if (!access.ok) {
+    res.statusCode = access.statusCode || 401;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, failClosed: Boolean(access.failClosed), error: access.error }));
+    return;
+  }
+
+  const rl = await checkDistributedRateLimit(req, { scope: 'nova', limit: 25, windowSec: 60, userId: access.userId }, process.env);
+  if (!rl.allowed) {
+    res.statusCode = rl.failClosed ? 503 : 429;
+    if (rl.retryAfterSec) res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: rl.error || 'Batas permintaan Nova AI tercapai (25/menit).' }));
+    return;
+  }
+
+  const quota = await consumeAccountQuota(req, { userId: access.userId, estimatedTokens: 800 }, process.env);
+  if (!quota.allowed) {
+    res.statusCode = quota.failClosed ? 503 : 429;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: quota.error, quota }));
     return;
   }
   try {

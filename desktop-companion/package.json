@@ -1,0 +1,23 @@
+{
+  "name": "nova-desktop-companion",
+  "version": "1.2.0",
+  "description": "Localhost-only secure desktop bridge for NOVA AI (Ollama local AI, diagnostics, sandboxed files, safe app launcher, scheduler, NOVA Pilot, Network Optimizer, audit log, rollback & emergency stop).",
+  "main": "server.js",
+  "bin": {
+    "nova-companion": "./nova-launcher.js"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "launch": "node nova-launcher.js start --copy-token",
+    "launch:open": "node nova-launcher.js start --copy-token --open",
+    "stop": "node nova-launcher.js stop",
+    "status": "node nova-launcher.js status",
+    "token": "node nova-launcher.js token",
+    "doctor": "node nova-launcher.js doctor",
+    "setup-ollama": "node nova-launcher.js setup-ollama"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}

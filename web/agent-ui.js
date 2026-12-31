@@ -1,0 +1,1019 @@
+(function () {
+  'use strict';
+
+  /**
+   * NOVA AI — Autonomous Agent Hub, Dynamic Model Router, Desktop Companion Bridge,
+   * Long-Term Memory Manager, Performance Dashboard & Security Controls.
+   * Zero dummy buttons: every action connects to /api/agent or 127.0.0.1:47821 Companion.
+   */
+
+  const KEYS = {
+    POLICY: 'nova_routing_policy_v1',
+    MEMORY: 'nova_long_term_memory_v1',
+    COMPANION_URL: 'nova_companion_url_v1',
+    COMPANION_TOKEN_SESSION: 'nova_companion_token_session_v2',
+    LEGACY_TOKEN_LOCAL: 'nova_companion_token_v1'
+  };
+
+  // Security hygiene: purge legacy tokens from BOTH localStorage AND sessionStorage!
+  // Token lives strictly in private JS closure RAM only (mitigates storage-scraping XSS).
+  try { localStorage.removeItem(KEYS.LEGACY_TOKEN_LOCAL); } catch (e) {}
+  try { sessionStorage.removeItem(KEYS.COMPANION_TOKEN_SESSION); } catch (e) {}
+
+  let _companionTokenMemory = '';
+
+  const SESSION_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : ('sess-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+
+  const state = {
+    open: false,
+    tab: 'agent',
+    policy: localStorage.getItem(KEYS.POLICY) || 'auto',
+    companionUrl: localStorage.getItem(KEYS.COMPANION_URL) || 'http://127.0.0.1:47821',
+    lnaPermission: 'unknown', // 'granted' | 'prompt' | 'denied' | 'revoked' | 'unsupported' | 'unknown'
+    companionConnected: false,
+    companionHalted: false,
+    diagnostics: null,
+    networkDiag: null,
+    networkOptResult: null,
+    authStatus: null,
+    schedules: [],
+    audit: [],
+    memories: loadMemories(),
+    currentPlan: null,
+    stepStates: {},
+    evidence: [],
+    finalReport: null,
+    running: false,
+    aborted: false
+  };
+
+  async function probeLocalNetworkPermission() {
+    if (!navigator.permissions || typeof navigator.permissions.query !== 'function') {
+      state.lnaPermission = 'unsupported';
+      return state.lnaPermission;
+    }
+    try {
+      const status = await navigator.permissions.query({ name: 'local-network-access' });
+      const prev = state.lnaPermission;
+      state.lnaPermission = (prev === 'granted' && status.state === 'denied') ? 'revoked' : status.state;
+      status.onchange = () => {
+        const wasGranted = state.lnaPermission === 'granted';
+        state.lnaPermission = (wasGranted && status.state === 'denied') ? 'revoked' : status.state;
+        if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
+          state.companionConnected = false;
+          state.diagnostics = null;
+          updateHeaderBadge();
+        }
+        if (state.open) renderHub();
+      };
+      return state.lnaPermission;
+    } catch (e) {
+      state.lnaPermission = 'unsupported';
+      return state.lnaPermission;
+    }
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function loadMemories() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(KEYS.MEMORY) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+
+  function saveMemories() {
+    localStorage.setItem(KEYS.MEMORY, JSON.stringify(state.memories));
+    // Expose merged summary for main Nova AI chat memory injection
+    window.NOVA_LONG_TERM_MEMORY = state.memories.map(m => m.text).join('\n').slice(0, 800);
+  }
+  saveMemories();
+
+  async function apiAgent(payload) {
+    const resp = await fetch('/api/agent', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const json = await resp.json().catch(() => ({ ok: false, error: 'Respons server tidak valid.' }));
+    if (!resp.ok || !json.ok) throw new Error(json.error || ('Permintaan agent gagal (HTTP ' + resp.status + ').'));
+    return json.data;
+  }
+
+  async function refreshAuthStatus() {
+    try {
+      const resp = await fetch('/api/auth', { method: 'GET', credentials: 'same-origin' });
+      const json = await resp.json().catch(() => null);
+      if (resp.ok && json && json.ok) {
+        state.authStatus = json;
+        return json;
+      }
+    } catch (e) {}
+    return state.authStatus;
+  }
+
+  async function loginServerAuth(passcode) {
+    const resp = await fetch('/api/auth', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'login', passcode: String(passcode || '') })
+    });
+    const json = await resp.json().catch(() => ({ ok: false, error: 'Respons login tidak valid.' }));
+    if (!resp.ok || !json.ok) throw new Error(json.error || ('Login gagal (HTTP ' + resp.status + ').'));
+    await refreshAuthStatus();
+    return json;
+  }
+
+  async function logoutServerAuth() {
+    const resp = await fetch('/api/auth', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'logout' })
+    });
+    const json = await resp.json().catch(() => ({ ok: false }));
+    await refreshAuthStatus();
+    return json;
+  }
+
+  async function apiCompanion(path, { method = 'GET', body = null } = {}) {
+    if (!_companionTokenMemory) throw new Error('Pairing Token Desktop Companion belum diisi.');
+    if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
+      throw new Error('Izin Local Network Access ditolak/dicabut oleh browser. Aktifkan kembali di Pengaturan Situs browser.');
+    }
+    const url = state.companionUrl.replace(/\/+$/, '') + path;
+    const opts = {
+      method,
+      headers: {
+        'X-Nova-Token': _companionTokenMemory,
+        'X-Nova-Session': SESSION_ID,
+        'X-Nova-User': state.authStatus?.userId || 'owner'
+      }
+    };
+    if (body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    let resp;
+    try {
+      resp = await fetch(url, opts);
+    } catch (netErr) {
+      await probeLocalNetworkPermission();
+      if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
+        throw new Error('Browser memblokir akses jaringan lokal (Local Network Access: ' + state.lnaPermission + '). Izinkan di ikon gembok/Site Settings.');
+      }
+      throw new Error('Tidak dapat menjangkau Desktop Companion di ' + state.companionUrl + '. Pastikan launcher Companion berjalan dan izin Local Network Access diizinkan.');
+    }
+    const json = await resp.json().catch(() => ({ ok: false, error: 'Respons Companion tidak valid.' }));
+    if (!resp.ok || !json.ok) throw new Error(json.error || ('Companion HTTP ' + resp.status));
+    return json;
+  }
+
+  async function refreshCompanion(silent = true) {
+    if (!_companionTokenMemory) {
+      state.companionConnected = false;
+      state.diagnostics = null;
+      updateHeaderBadge();
+      return false;
+    }
+    try {
+      const diag = await apiCompanion('/api/diagnostics');
+      state.companionConnected = true;
+      state.companionHalted = Boolean(diag.halted);
+      state.diagnostics = diag.data;
+      const [aud, sch] = await Promise.all([
+        apiCompanion('/api/audit').catch(() => ({ data: [] })),
+        apiCompanion('/api/schedules').catch(() => ({ data: [] }))
+      ]);
+      state.audit = aud.data || [];
+      state.schedules = sch.data || [];
+      updateHeaderBadge();
+      return true;
+    } catch (e) {
+      state.companionConnected = false;
+      state.diagnostics = null;
+      updateHeaderBadge();
+      if (!silent) throw e;
+      return false;
+    }
+  }
+
+  function updateHeaderBadge() {
+    const dot = document.getElementById('novaAgentDot');
+    const lbl = document.getElementById('novaAgentLbl');
+    if (!dot || !lbl) return;
+    dot.className = 'nova-agent-dot ' + (
+      state.companionHalted ? 'halted' :
+      state.running ? 'running' :
+      state.companionConnected ? 'online' : ''
+    );
+    lbl.textContent = state.companionHalted ? 'STOP' :
+      state.running ? 'Agen Aktif' :
+      state.companionConnected ? 'Agent · PC' : 'Agent Hub';
+  }
+
+  function injectEntryButtons() {
+    const headerRight = document.querySelector('#appHeader .header-right');
+    if (headerRight && !document.getElementById('novaAgentHubBtn')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'novaAgentHubBtn';
+      btn.className = 'nova-agent-pill';
+      btn.title = 'Buka NOVA Autonomous Agent Hub, Model Router & Desktop Companion';
+      btn.innerHTML = '<span class="nova-agent-dot" id="novaAgentDot"></span><span id="novaAgentLbl">Agent Hub</span>';
+      btn.addEventListener('click', () => toggleHub(true));
+      headerRight.prepend(btn);
+    }
+
+    const sideTools = document.querySelector('.sidebar-tools');
+    if (sideTools && !document.getElementById('sideAgentHubBtn')) {
+      const sBtn = document.createElement('button');
+      sBtn.type = 'button';
+      sBtn.id = 'sideAgentHubBtn';
+      sBtn.className = 'side-btn';
+      sBtn.innerHTML = '<span class="side-symbol" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span><span>Agent Hub &amp; PC</span>';
+      sBtn.addEventListener('click', () => toggleHub(true));
+      sideTools.prepend(sBtn);
+    }
+  }
+
+  function ensureDrawer() {
+    if (document.getElementById('novaHubBackdrop')) return;
+    const el = document.createElement('div');
+    el.id = 'novaHubBackdrop';
+    el.className = 'nova-hub-backdrop';
+    el.innerHTML = `
+      <aside class="nova-hub-drawer" role="dialog" aria-modal="true" aria-label="NOVA AI Agent Hub">
+        <div class="nova-hub-head">
+          <div class="nova-hub-title">
+            <strong>NOVA Agent Hub</strong>
+            <span class="nova-hub-badge" id="nhModeBadge">Hybrid</span>
+          </div>
+          <div class="nh-row">
+            <button type="button" class="nh-btn danger" id="nhEmergencyBtn" title="Hentikan paksa semua eksekusi agen & perangkat">Stop Darurat</button>
+            <button type="button" class="icon-btn" id="nhCloseBtn" aria-label="Tutup Agent Hub">✕</button>
+          </div>
+        </div>
+        <div class="nova-hub-tabs" id="nhTabs">
+          <button type="button" class="nova-hub-tab active" data-tab="agent">Agen Otonom</button>
+          <button type="button" class="nova-hub-tab" data-tab="model">Model Router</button>
+          <button type="button" class="nova-hub-tab" data-tab="device">Perangkat &amp; PC</button>
+          <button type="button" class="nova-hub-tab" data-tab="memory">Memori (${state.memories.length})</button>
+          <button type="button" class="nova-hub-tab" data-tab="security">Keamanan &amp; Audit</button>
+        </div>
+        <div class="nova-hub-body" id="nhBody"></div>
+      </aside>
+    `;
+    document.body.appendChild(el);
+
+    el.addEventListener('click', (e) => { if (e.target === el) toggleHub(false); });
+    document.getElementById('nhCloseBtn').addEventListener('click', () => toggleHub(false));
+    document.getElementById('nhEmergencyBtn').addEventListener('click', handleEmergencyStop);
+    document.getElementById('nhTabs').querySelectorAll('.nova-hub-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.tab = btn.dataset.tab;
+        renderHub();
+      });
+    });
+  }
+
+  function toggleHub(force) {
+    ensureDrawer();
+    state.open = typeof force === 'boolean' ? force : !state.open;
+    const bg = document.getElementById('novaHubBackdrop');
+    if (bg) bg.classList.toggle('open', state.open);
+    if (state.open) {
+      Promise.all([refreshCompanion(true), refreshAuthStatus()]).then(() => renderHub());
+      renderHub();
+    }
+  }
+
+  async function handleEmergencyStop() {
+    state.aborted = true;
+    state.running = false;
+    if (state.companionConnected) {
+      try {
+        await apiCompanion('/api/emergency-stop', { method: 'POST', body: { reason: 'Emergency Stop dari NOVA Agent Hub' } });
+        state.companionHalted = true;
+      } catch (e) {}
+    }
+    updateHeaderBadge();
+    renderHub();
+  }
+
+  async function planGoal(goal) {
+    state.aborted = false;
+    state.evidence = [];
+    state.finalReport = null;
+    state.stepStates = {};
+    const ollama = state.diagnostics?.ollama;
+    const isStrictOffline = state.policy === 'offline-local' || navigator.onLine === false;
+
+    // STRICT OFFLINE PRIVACY MODE: Never send any data to cloud /api/agent!
+    if (isStrictOffline) {
+      if (!state.companionConnected) {
+        throw new Error('Mode Offline Lokal aktif: tidak mengirim data ke cloud. Hubungkan NOVA Desktop Companion (127.0.0.1:47821) terlebih dahulu.');
+      }
+      const lower = goal.toLowerCase();
+      const steps = [];
+      let order = 1;
+      const pushStep = (s) => steps.push({ id: 'step-' + order, order: order++, ...s });
+
+      if (/\b(?:wifi|jaringan|ping|gateway|network|packet)\b/i.test(lower)) {
+        pushStep({ title: 'Diagnosis Jaringan (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'network.diagnostics', args: {}, riskLevel: 'low', requiresApproval: false, preview: 'Memeriksa Wi-Fi, DNS lookup, gateway & ping lokal secara read-only.' });
+      }
+      if (/\b(?:cpu|ram|performa|diagnos|ollama|komputer)\b/i.test(lower)) {
+        pushStep({ title: 'Diagnosis Perangkat (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'system.diagnostics', args: {}, riskLevel: 'low', requiresApproval: false, preview: 'Membaca CPU, RAM, OS, dan status Ollama lokal.' });
+      }
+      const appMatch = lower.match(/\bbuka\s+(notepad|calculator|kalkulator|explorer|vscode|vs\s*code)\b/i);
+      if (appMatch) {
+        const rawApp = appMatch[1].replace(/\s+/g, '');
+        const app = rawApp === 'kalkulator' ? 'calculator' : rawApp;
+        pushStep({ title: `Buka Aplikasi ${app} (Lokal Offline)`, agentRole: 'executor', target: 'desktop-companion', tool: 'apps.open', args: { app }, riskLevel: 'medium', requiresApproval: true, preview: `Membuka aplikasi lokal "${app}" (wajib persetujuan).` });
+      }
+      if (/\b(?:daftar\s+file|lihat\s+folder|isi\s+folder|list\s+file)\b/i.test(lower)) {
+        pushStep({ title: 'Inspeksi Folder Aman (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'files.list', args: { path: '' }, riskLevel: 'low', requiresApproval: false, preview: 'Membaca daftar file di direktori allowlist lokal.' });
+      }
+      if (/\b(?:jadwalkan|buat\s+jadwal|tambah\s+jadwal)\b/i.test(lower)) {
+        const minMatch = lower.match(/(\d{1,4})\s*menit/);
+        const intervalMinutes = minMatch ? Math.max(1, Math.min(10080, Number(minMatch[1]))) : 60;
+        const action = /\b(?:jaringan|wifi|network)\b/i.test(lower) ? 'network.diagnostics' : 'system.diagnostics';
+        pushStep({ title: 'Tambah Jadwal Lokal (Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'scheduler.add', args: { name: goal.slice(0, 60), intervalMinutes, action }, riskLevel: 'medium', requiresApproval: true, preview: `Menjadwalkan ${action} setiap ${intervalMinutes} menit (wajib persetujuan).` });
+      }
+      if (/\b(?:buat\s+laporan|simpan\s+laporan|laporan\s+pekerjaan)\b/i.test(lower)) {
+        const dateTag = new Date().toISOString().slice(0, 10);
+        const filename = `laporan-pekerjaan-${dateTag}.md`;
+        pushStep({ title: 'Simpan Laporan Pekerjaan (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'files.write', args: { path: filename, content: `# Laporan Pekerjaan (${dateTag})\n\nTujuan: ${goal}\nMode: Offline Lokal NOVA AI.\n` }, riskLevel: 'medium', requiresApproval: true, preview: `Menyimpan file "${filename}" di NovaWorkspace (wajib persetujuan + backup rollback).` });
+      }
+      if (!steps.length) {
+        if (!ollama?.running || !ollama?.models?.length) {
+          throw new Error('Mode Offline Lokal aktif & tanpa fallback cloud: Ollama lokal belum aktif atau belum memiliki model.');
+        }
+        pushStep({ title: 'Penalaran Lokal via Ollama (Offline)', agentRole: 'analyst', target: 'ollama-local', tool: 'ollama.chat', args: { prompt: goal }, riskLevel: 'low', requiresApproval: false, preview: 'Memproses pertanyaan 100% lokal di Ollama tanpa internet.' });
+      }
+      state.currentPlan = {
+        planId: 'OFFLINE-' + Date.now().toString(36).toUpperCase(),
+        goal,
+        analysis: 'Mode Offline Lokal ketat aktif — tidak ada data yang dikirim ke cloud.',
+        steps,
+        hasSensitiveSteps: steps.some(s => s.requiresApproval),
+        routing: { provider: 'ollama', model: ollama?.models?.[0] || 'local-tool', reasons: ['Offline lokal penuh tanpa fallback cloud.'] }
+      };
+      for (const s of steps) state.stepStates[s.id] = { status: s.requiresApproval ? 'awaiting_approval' : 'pending' };
+      renderHub();
+      return;
+    }
+
+    const plan = await apiAgent({
+      action: 'plan',
+      goal,
+      memories: state.memories.slice(0, 12),
+      companionConnected: state.companionConnected,
+      allowedDirs: state.diagnostics?.allowedDirs || [],
+      routingPolicy: state.policy,
+      localAvailable: Boolean(ollama?.running),
+      localModels: ollama?.models || [],
+      hardware: state.diagnostics ? { freeMemMB: state.diagnostics.freeMemMB, totalMemMB: state.diagnostics.totalMemMB } : null
+    });
+    state.currentPlan = plan;
+    for (const step of plan.steps) {
+      state.stepStates[step.id] = { status: step.requiresApproval ? 'awaiting_approval' : 'pending' };
+    }
+    renderHub();
+  }
+
+  async function runStep(step, approved = false) {
+    if (state.aborted) throw new Error('Dibatalkan oleh Emergency Stop.');
+    state.stepStates[step.id] = { status: 'running' };
+    renderHub();
+
+    try {
+      let res;
+      if (step.target === 'desktop-companion') {
+        if (!state.companionConnected) {
+          throw new Error('Langkah lokal membutuhkan NOVA Desktop Companion terhubung (tab Perangkat & PC).');
+        }
+        let approvalId = null;
+        if (step.requiresApproval) {
+          if (!approved) throw new Error('Langkah sensitif belum disetujui pengguna.');
+          const prev = await apiCompanion('/api/tools/preview', {
+            method: 'POST',
+            body: { tool: step.tool, args: step.args }
+          });
+          approvalId = prev.data.approvalId;
+        }
+        const exec = await apiCompanion('/api/tools/execute', {
+          method: 'POST',
+          body: { tool: step.tool, args: step.args, approved: Boolean(approved), approvalId }
+        });
+        res = exec.data;
+      } else if (step.target === 'ollama-local') {
+        const memContext = state.memories.slice(0, 6).map(m => '- ' + m.text).join('\n');
+        const oRes = await apiCompanion('/api/ollama/chat', {
+          method: 'POST',
+          body: {
+            model: state.currentPlan?.routing?.model || '',
+            system: 'Kamu adalah NOVA AI (mode Offline Lokal Ollama). Jawab akurat dan ringkas dalam bahasa Indonesia.' + (memContext ? ('\nMemori pengguna:\n' + memContext) : ''),
+            prompt: step.args?.prompt || state.currentPlan.goal
+          }
+        });
+        res = { ok: true, tool: 'ollama.chat', model: oRes.data.model, ms: oRes.data.ms, output: oRes.data.text };
+      } else {
+        // Cloud step (or Ollama local synthesis if routing chose ollama!)
+        const useOllama = state.currentPlan?.routing?.provider === 'ollama' && step.tool === 'reasoning.synthesize' && state.companionConnected;
+        if (useOllama) {
+          const oRes = await apiCompanion('/api/ollama/chat', {
+            method: 'POST',
+            body: {
+              model: state.currentPlan.routing.model,
+              system: 'Kamu adalah NOVA AI (mode Ollama lokal). Jawab padat, jelas, dan berbasis fakta dalam bahasa Indonesia.',
+              prompt: step.args?.instruction || state.currentPlan.goal
+            }
+          });
+          res = { ok: true, tool: 'ollama.chat', model: oRes.data.model, ms: oRes.data.ms, output: oRes.data.text };
+        } else {
+          res = await apiAgent({
+            action: 'executeCloudStep',
+            step,
+            goal: state.currentPlan.goal,
+            priorEvidence: state.evidence,
+            memories: state.memories.slice(0, 8),
+            modelId: state.currentPlan?.routing?.provider === 'gemini' ? state.currentPlan.routing.model : ''
+          });
+        }
+      }
+      state.stepStates[step.id] = { status: 'done', result: res };
+      state.evidence.push({ stepId: step.id, title: step.title, tool: step.tool, ok: true, output: res.output, rollbackId: res.rollbackId });
+    } catch (err) {
+      const msg = String(err.message || err);
+      state.stepStates[step.id] = { status: 'failed', error: msg };
+      state.evidence.push({ stepId: step.id, title: step.title, tool: step.tool, ok: false, error: msg });
+    }
+    renderHub();
+  }
+
+  async function executeSafeStepsAndVerify(approveAll = false) {
+    if (!state.currentPlan || state.running) return;
+    state.running = true;
+    state.aborted = false;
+    updateHeaderBadge();
+    renderHub();
+
+    for (const step of state.currentPlan.steps) {
+      if (state.aborted) break;
+      const st = state.stepStates[step.id]?.status;
+      if (st === 'done' || st === 'rejected') continue;
+      if (step.requiresApproval && !approveAll) {
+        state.stepStates[step.id] = { status: 'awaiting_approval' };
+        renderHub();
+        continue;
+      }
+      await runStep(step, approveAll);
+    }
+
+    const allResolved = state.currentPlan.steps.every(s => ['done', 'failed', 'rejected'].includes(state.stepStates[s.id]?.status));
+    if (allResolved && !state.aborted) {
+      const isStrictOffline = state.policy === 'offline-local' || navigator.onLine === false;
+      if (isStrictOffline) {
+        const okCount = state.evidence.filter(e => e.ok).length;
+        state.finalReport = {
+          verified: okCount > 0 && okCount === state.evidence.length,
+          report: `Verifikasi Lokal (Offline, 0 byte ke cloud): ${okCount}/${state.evidence.length} langkah selesai.\n\n` +
+            state.evidence.map((e, i) => `${i + 1}. [${e.ok ? 'OK' : 'GAGAL'}] ${e.title}: ${e.output || e.error || ''}`).join('\n')
+        };
+      } else {
+        try {
+          state.finalReport = await apiAgent({
+            action: 'verify',
+            goal: state.currentPlan.goal,
+            steps: state.currentPlan.steps,
+            evidence: state.evidence
+          });
+        } catch (e) {
+          state.finalReport = { verified: false, report: 'Verifikasi gagal: ' + e.message };
+        }
+      }
+    }
+
+    state.running = false;
+    updateHeaderBadge();
+    if (state.companionConnected) await refreshCompanion(true);
+    renderHub();
+  }
+
+  function renderAgentTab(body) {
+    const plan = state.currentPlan;
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Autonomous Task Runner</span>
+          <span class="nh-tag">Analyze → Plan → Approve → Verify</span>
+        </div>
+        <textarea class="nh-textarea" id="nhGoalInput" placeholder="Contoh: Cek performa PC & status Ollama, atau riset tren AI 2026 lalu buat ringkasan rencana kerja...">${esc(plan?.goal || '')}</textarea>
+        <div class="nh-row">
+          <button type="button" class="nh-btn primary" id="nhPlanBtn">${state.running ? 'Memproses…' : '1. Analisis & Buat Rencana'}</button>
+          ${plan ? `<button type="button" class="nh-btn ok" id="nhRunSafeBtn" ${state.running ? 'disabled' : ''}>2. Jalankan Langkah Aman</button>` : ''}
+          ${plan && plan.hasSensitiveSteps ? `<button type="button" class="nh-btn" id="nhApproveAllBtn" ${state.running ? 'disabled' : ''}>Setujui &amp; Jalankan Semua</button>` : ''}
+        </div>
+        <div class="nh-muted" id="nhAgentErr" style="color:#ef4444;"></div>
+      </div>
+      ${plan ? `
+        <div class="nh-card">
+          <div class="nh-card-head">
+            <span>Rencana ${esc(plan.planId)}</span>
+            <span class="nh-tag">${esc(plan.routing?.provider || 'gemini')} · ${esc(plan.routing?.model || 'auto')}</span>
+          </div>
+          <div class="nh-muted">${esc(plan.analysis)}</div>
+          <div class="nh-muted">Routing: ${(plan.routing?.reasons || []).map(esc).join(' ')}</div>
+        </div>
+        <div class="nh-list" id="nhStepList">
+          ${plan.steps.map(step => {
+            const st = state.stepStates[step.id] || { status: 'pending' };
+            const riskCls = 'risk-' + (step.riskLevel || 'low');
+            return `
+              <div class="nh-step ${esc(st.status)}">
+                <div class="nh-step-top">
+                  <strong style="font-size:13px;">${step.order}. ${esc(step.title)}</strong>
+                  <div class="nh-row">
+                    <span class="nh-tag">${esc(step.agentRole)}</span>
+                    <span class="nh-tag ${riskCls}">${esc(step.tool)}</span>
+                  </div>
+                </div>
+                <div class="nh-muted">Preview: ${esc(step.preview)}</div>
+                ${step.requiresApproval && st.status === 'awaiting_approval' ? `
+                  <div class="nh-row">
+                    <button type="button" class="nh-btn ok" data-approve="${esc(step.id)}">✓ Setujui &amp; Eksekusi</button>
+                    <button type="button" class="nh-btn danger" data-reject="${esc(step.id)}">✕ Tolak</button>
+                  </div>
+                ` : ''}
+                ${st.result ? `
+                  <div class="nh-output">${esc(st.result.output || '')}</div>
+                  ${st.result.rollbackId ? `<button type="button" class="nh-btn danger" data-rollback="${esc(st.result.rollbackId)}">↺ Rollback (${esc(st.result.rollbackId)})</button>` : ''}
+                ` : ''}
+                ${st.error ? `<div class="nh-output" style="color:#ef4444;">Gagal: ${esc(st.error)}</div>` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+      ${state.finalReport ? `
+        <div class="nh-card">
+          <div class="nh-card-head">
+            <span>Laporan Verifier Agent</span>
+            <span class="nh-tag ${state.finalReport.verified ? 'risk-low' : 'risk-medium'}">${state.finalReport.verified ? 'TERVERIFIKASI' : 'SEBAGIAN / PERLU CEK'}</span>
+          </div>
+          <div class="nh-output">${esc(state.finalReport.report || '')}</div>
+        </div>
+      ` : ''}
+    `;
+
+    document.getElementById('nhPlanBtn').addEventListener('click', async () => {
+      const g = document.getElementById('nhGoalInput').value.trim();
+      const errEl = document.getElementById('nhAgentErr');
+      if (!g) { errEl.textContent = 'Masukkan tujuan tugas terlebih dahulu.'; return; }
+      errEl.textContent = '';
+      document.getElementById('nhPlanBtn').disabled = true;
+      try { await planGoal(g); } catch (e) { errEl.textContent = e.message; }
+      finally { const b = document.getElementById('nhPlanBtn'); if (b) b.disabled = false; }
+    });
+
+    document.getElementById('nhRunSafeBtn')?.addEventListener('click', () => executeSafeStepsAndVerify(false));
+    document.getElementById('nhApproveAllBtn')?.addEventListener('click', () => executeSafeStepsAndVerify(true));
+
+    body.querySelectorAll('[data-approve]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const step = state.currentPlan.steps.find(s => s.id === btn.dataset.approve);
+        if (!step) return;
+        state.running = true; updateHeaderBadge();
+        await runStep(step, true);
+        state.running = false; updateHeaderBadge();
+        await executeSafeStepsAndVerify(false);
+      });
+    });
+    body.querySelectorAll('[data-reject]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.stepStates[btn.dataset.reject] = { status: 'rejected', error: 'Ditolak oleh pengguna.' };
+        state.evidence.push({ stepId: btn.dataset.reject, tool: 'rejected', ok: false, error: 'Ditolak pengguna' });
+        renderHub();
+      });
+    });
+    body.querySelectorAll('[data-rollback]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          const rb = await apiCompanion('/api/rollback', { method: 'POST', body: { rollbackId: btn.dataset.rollback } });
+          alert('Rollback berhasil: ' + rb.data.filePath);
+          await refreshCompanion(true);
+          renderHub();
+        } catch (e) { alert('Rollback gagal: ' + e.message); }
+      });
+    });
+  }
+
+  function renderModelTab(body) {
+    const policies = [
+      ['auto', 'Otomatis Cerdas (Hybrid Lokal + Cloud)'],
+      ['local-first', 'Prioritas Lokal (Ollama Gratis, Fallback Cloud)'],
+      ['cloud-fast', 'Cloud Cepat (Hemat Token & Latensi Rendah)'],
+      ['cloud-deep', 'Cloud Penalaran Mendalam (Thinking Tinggi)'],
+      ['offline-local', 'Offline Lokal Saja (Ollama Tanpa Internet)']
+    ];
+    const ollama = state.diagnostics?.ollama;
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Kebijakan Dynamic Model Router</span>
+          <span class="nh-tag">${esc(state.policy)}</span>
+        </div>
+        <select class="nh-select" id="nhPolicySel">
+          ${policies.map(([id, label]) => `<option value="${id}" ${state.policy === id ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+        </select>
+        <div class="nh-muted">Router memilih model secara otomatis berdasarkan kompleksitas tugas, biaya API, kebutuhan visual, RAM perangkat, privasi, dan ketersediaan Ollama lokal.</div>
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head"><span>Simulasi Keputusan Routing</span></div>
+        <input class="nh-input" id="nhRouteTestIn" placeholder="Ketik contoh prompt untuk melihat model yang dipilih..." />
+        <button type="button" class="nh-btn primary" id="nhRouteTestBtn">Cek Keputusan Router</button>
+        <div class="nh-output" id="nhRouteTestOut" hidden></div>
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Status Ollama Lokal (Offline AI)</span>
+          <span class="nh-tag ${ollama?.running ? 'risk-low' : 'risk-medium'}">${ollama?.running ? 'AKTIF' : 'BELUM TERDETEKSI'}</span>
+        </div>
+        <div class="nh-muted">${ollama?.running ? ('Model terpasang: ' + (ollama.models.join(', ') || 'belum ada model')) : 'Hubungkan NOVA Desktop Companion dan jalankan Ollama (127.0.0.1:11434) untuk mengaktifkan AI lokal gratis & offline.'}</div>
+      </div>
+    `;
+    document.getElementById('nhPolicySel').addEventListener('change', (e) => {
+      state.policy = e.target.value;
+      localStorage.setItem(KEYS.POLICY, state.policy);
+      document.getElementById('nhModeBadge').textContent = state.policy;
+      renderHub();
+    });
+    document.getElementById('nhRouteTestBtn').addEventListener('click', async () => {
+      const out = document.getElementById('nhRouteTestOut');
+      out.hidden = false;
+      out.textContent = 'Menganalisis routing…';
+      try {
+        const dec = await apiAgent({
+          action: 'route',
+          prompt: document.getElementById('nhRouteTestIn').value || 'Halo Nova',
+          policy: state.policy,
+          localAvailable: Boolean(ollama?.running),
+          localModels: ollama?.models || [],
+          hardware: state.diagnostics ? { freeMemMB: state.diagnostics.freeMemMB } : null
+        });
+        out.textContent = `Provider: ${dec.provider}\nModel: ${dec.model || '-'}\nKompleksitas: ${dec.complexity} | Thinking: ${dec.thinking}\nBiaya: ${dec.estimatedCostTier}\nFallback: ${(dec.fallbackChain || []).join(' → ') || '-'}\nAlasan: ${(dec.reasons || []).join(' ')}`;
+      } catch (e) { out.textContent = 'Error: ' + e.message; }
+    });
+  }
+
+  function renderDeviceTab(body) {
+    const d = state.diagnostics;
+    const lnaMap = {
+      granted: ['risk-low', 'Izin Local Network: Diizinkan'],
+      prompt: ['risk-medium', 'Izin Local Network: Menunggu Konfirmasi'],
+      denied: ['risk-high', 'Izin Local Network: Ditolak Browser'],
+      revoked: ['risk-high', 'Izin Local Network: Dicabut'],
+      unsupported: ['', 'Izin Local Network: Ditangani Browser'],
+      unknown: ['', 'Izin Local Network: Memeriksa']
+    };
+    const [lnaCls, lnaLabel] = lnaMap[state.lnaPermission] || lnaMap.unknown;
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Koneksi NOVA Desktop Companion</span>
+          <span class="nh-tag ${state.companionConnected ? 'risk-low' : 'risk-medium'}">${state.companionConnected ? 'TERHUBUNG' : 'TERPUTUS'}</span>
+        </div>
+        <div class="nh-row">
+          <span class="nh-tag ${lnaCls}">${esc(lnaLabel)}</span>
+          <span class="nh-tag risk-low">Token: RAM-Only Closure (Non-Storage)</span>
+        </div>
+        ${(state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') ? `
+          <div class="nh-output" style="color:#ef4444;">Akses Local Network ditolak/dicabut oleh browser. Buka ikon pengaturan situs di bilah alamat browser → izinkan <strong>Local Network Access</strong>, lalu klik Hubungkan lagi.</div>
+        ` : ''}
+        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Token hanya disimpan di RAM closure privat (tidak di <code>localStorage</code> maupun <code>sessionStorage</code>) dan tidak pernah dikirim ke cloud.</div>
+        <input class="nh-input" id="nhCompUrl" value="${esc(state.companionUrl)}" placeholder="http://127.0.0.1:47821" />
+        <input class="nh-input" id="nhCompToken" type="password" value="" placeholder="${_companionTokenMemory ? '•••••••• (Tersimpan di RAM sesi ini)' : 'Tempel Pairing Token (nova_...)'}" />
+        <div class="nh-row">
+          <button type="button" class="nh-btn primary" id="nhCompConnect">Hubungkan &amp; Uji</button>
+          <button type="button" class="nh-btn" id="nhCompDisconnect">Putuskan</button>
+          ${state.companionConnected ? `<button type="button" class="nh-btn danger" id="nhCompRevoke">Cabut &amp; Rotasi Token</button>` : ''}
+        </div>
+        <div class="nh-muted" id="nhCompMsg"></div>
+      </div>
+      ${d ? `
+        <div class="nh-card">
+          <div class="nh-card-head"><span>Dashboard Performa Perangkat</span><span class="nh-tag">${esc(d.platform)} ${esc(d.arch)}</span></div>
+          <div class="nh-muted"><strong>CPU:</strong> ${esc(d.cpuModel)} (${d.cpuCores} core)</div>
+          <div class="nh-muted"><strong>RAM:</strong> ${d.freeMemMB} MB bebas dari ${d.totalMemMB} MB (${d.usedMemPct}% terpakai)</div>
+          <div class="nh-meter"><i style="width:${Math.min(100, d.usedMemPct || 0)}%"></i></div>
+          <div class="nh-muted"><strong>Uptime:</strong> ${d.uptimeMinutes} menit</div>
+          <div class="nh-muted"><strong>Folder Diizinkan:</strong> ${(d.allowedDirs || []).map(esc).join(', ')}</div>
+        </div>
+        <div class="nh-card">
+          <div class="nh-card-head">
+            <span>NOVA Network Optimizer</span>
+            <div class="nh-row">
+              <button type="button" class="nh-btn" id="nhNetRunBtn">1. Diagnosis Berulang (Read-Only)</button>
+              <button type="button" class="nh-btn primary" id="nhNetOptBtn">2. Flush DNS (Approval)</button>
+            </div>
+          </div>
+          <div class="nh-muted">Pengukuran berulang (median download/upload, DNS lookup, ping/p95/jitter/loss, Wi-Fi &amp; interferensi). <strong>Catatan:</strong> Flush DNS hanya menyegarkan cache resolusi domain lokal dan tidak otomatis meningkatkan kecepatan bandwidth ISP.</div>
+          ${state.networkDiag ? `<div class="nh-output">${esc(state.networkDiag)}</div>` : ''}
+          ${state.networkOptResult ? `<div class="nh-output" style="border:1px solid rgba(16,185,129,0.4);">${esc(state.networkOptResult)}</div>` : ''}
+        </div>
+      ` : ''}
+    `;
+    document.getElementById('nhCompConnect').addEventListener('click', async () => {
+      const msg = document.getElementById('nhCompMsg');
+      state.companionUrl = document.getElementById('nhCompUrl').value.trim() || 'http://127.0.0.1:47821';
+      const typedTok = document.getElementById('nhCompToken').value.trim();
+      if (typedTok) _companionTokenMemory = typedTok;
+      localStorage.setItem(KEYS.COMPANION_URL, state.companionUrl);
+      await probeLocalNetworkPermission();
+      msg.textContent = 'Menghubungkan ke 127.0.0.1…';
+      try {
+        await refreshCompanion(false);
+        renderHub();
+      } catch (e) { msg.textContent = 'Gagal: ' + e.message; }
+    });
+    document.getElementById('nhCompDisconnect').addEventListener('click', () => {
+      _companionTokenMemory = '';
+      state.companionConnected = false;
+      state.diagnostics = null;
+      updateHeaderBadge();
+      renderHub();
+    });
+    document.getElementById('nhNetRunBtn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('nhNetRunBtn');
+      btn.disabled = true; btn.textContent = 'Mengukur berulang…';
+      try {
+        const res = await apiCompanion('/api/network');
+        const recs = (res.data?.recommendations || []).map(r => '• ' + r.title + ': ' + r.reason).join('\n');
+        state.networkDiag = res.output + (recs ? '\n\nRekomendasi:\n' + recs : '');
+        renderHub();
+      } catch (e) { alert('Gagal cek jaringan: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = '1. Diagnosis Berulang (Read-Only)'; }
+    });
+    document.getElementById('nhNetOptBtn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('nhNetOptBtn');
+      btn.disabled = true; btn.textContent = 'Preview…';
+      try {
+        const prev = await apiCompanion('/api/tools/preview', { method: 'POST', body: { tool: 'network.optimize', args: { action: 'flush_dns' } } });
+        if (!confirm('Persetujuan Optimasi Jaringan:\n' + prev.data.preview)) return;
+        btn.textContent = 'Mengukur Sebelum/Sesudah…';
+        const exec = await apiCompanion('/api/tools/execute', { method: 'POST', body: { tool: 'network.optimize', approved: true, approvalId: prev.data.approvalId } });
+        state.networkOptResult = exec.data.output;
+        await refreshCompanion(true);
+        renderHub();
+      } catch (e) { alert('Optimasi jaringan gagal: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = '2. Flush DNS (Approval)'; }
+    });
+    document.getElementById('nhCompRevoke')?.addEventListener('click', async () => {
+      try {
+        const r = await apiCompanion('/api/auth/revoke', { method: 'POST' });
+        _companionTokenMemory = '';
+        state.companionConnected = false;
+        alert(r.message);
+        updateHeaderBadge();
+        renderHub();
+      } catch (e) { alert('Gagal mencabut token: ' + e.message); }
+    });
+  }
+
+  function renderMemoryTab(body) {
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head"><span>Long-Term Memory</span><span class="nh-tag">${state.memories.length} item</span></div>
+        <div class="nh-muted">Tersimpan lokal di browser ini dan otomatis disuntikkan ke konteks NOVA AI. <em>Catatan: Ekspor/Impor JSON di bawah adalah transfer manual antar perangkat, bukan sinkronisasi cloud real-time.</em></div>
+        <div class="nh-row">
+          <input class="nh-input" id="nhMemInput" placeholder="Contoh: Saya suka penjelasan singkat, fokus Node.js & React..." style="flex:1;" />
+          <button type="button" class="nh-btn primary" id="nhMemAdd">Simpan</button>
+        </div>
+        <div class="nh-row">
+          <button type="button" class="nh-btn" id="nhMemExport">↓ Ekspor Manual (JSON)</button>
+          <button type="button" class="nh-btn" id="nhMemImportBtn">↑ Impor Manual (JSON)</button>
+          <input type="file" id="nhMemImportFile" accept="application/json" hidden />
+        </div>
+      </div>
+      <div class="nh-list">
+        ${state.memories.length ? state.memories.map((m, i) => `
+          <div class="nh-item">
+            <div><div>${esc(m.text)}</div><div class="nh-muted" style="font-size:11px;">${esc(m.createdAt || '')}</div></div>
+            <button type="button" class="nh-btn danger" data-del-mem="${i}">Hapus</button>
+          </div>
+        `).join('') : '<div class="nh-muted">Belum ada memori tersimpan.</div>'}
+      </div>
+    `;
+    document.getElementById('nhMemAdd').addEventListener('click', () => {
+      const inp = document.getElementById('nhMemInput');
+      const text = inp.value.trim();
+      if (!text) return;
+      state.memories.unshift({ id: 'MEM-' + Date.now(), text, createdAt: new Date().toLocaleString('id-ID') });
+      saveMemories();
+      renderHub();
+    });
+    body.querySelectorAll('[data-del-mem]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.memories.splice(Number(btn.dataset.delMem), 1);
+        saveMemories();
+        renderHub();
+      });
+    });
+    document.getElementById('nhMemExport').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify({ memories: state.memories, policy: state.policy }, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'nova-ai-sync-backup.json';
+      a.click();
+    });
+    document.getElementById('nhMemImportBtn').addEventListener('click', () => document.getElementById('nhMemImportFile').click());
+    document.getElementById('nhMemImportFile').addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text());
+        if (Array.isArray(parsed.memories)) {
+          state.memories = parsed.memories.slice(0, 100);
+          saveMemories();
+        }
+        if (parsed.policy) {
+          state.policy = parsed.policy;
+          localStorage.setItem(KEYS.POLICY, state.policy);
+        }
+        renderHub();
+      } catch (err) { alert('File backup tidak valid.'); }
+    });
+  }
+
+  function renderSecurityTab(body) {
+    const auth = state.authStatus;
+    const quota = auth?.quota;
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Autentikasi Server &amp; Kuota Redis</span>
+          <span class="nh-tag ${auth?.authenticated ? 'risk-low' : (auth?.authRequired ? 'risk-high' : 'risk-medium')}">
+            ${auth?.authenticated ? ('LOGIN: ' + esc(auth.userId || 'owner')) : (auth?.authRequired ? 'WAJIB LOGIN' : 'MODE PUBLIK/DEV')}
+          </span>
+        </div>
+        <div class="nh-row">
+          <span class="nh-tag ${auth?.redisConfigured ? 'risk-low' : 'risk-medium'}">Redis: ${auth?.redisConfigured ? 'Upstash Aktif' : 'Belum Dikonfigurasi'}</span>
+          <span class="nh-tag ${auth?.failClosed ? 'risk-low' : ''}">Fail-Closed: ${auth?.failClosed ? 'AKTIF' : 'Dev'}</span>
+          <span class="nh-tag">${esc(quota?.backend || 'checking')}</span>
+        </div>
+        ${quota && quota.ok ? `
+          <div class="nh-muted"><strong>Kuota Harian:</strong> ${quota.calls}/${quota.maxCalls} panggilan · ${quota.tokens}/${quota.maxTokens} token · ${quota.agentRuns}/${quota.maxAgentRuns} agent run</div>
+        ` : (quota?.error ? `<div class="nh-muted" style="color:#ef4444;">${esc(quota.error)}</div>` : '')}
+        ${auth?.authenticated ? `
+          <div class="nh-row">
+            <button type="button" class="nh-btn danger" id="nhAuthLogout">Keluar Sesi HttpOnly</button>
+            <button type="button" class="nh-btn" id="nhAuthRefresh">Segarkan Status</button>
+          </div>
+        ` : `
+          <div class="nh-row">
+            <input class="nh-input" id="nhOwnerPass" type="password" placeholder="Passcode Pemilik (HttpOnly Cookie)" style="flex:1;" />
+            <button type="button" class="nh-btn primary" id="nhAuthLogin">Masuk</button>
+          </div>
+        `}
+        <div class="nh-muted" id="nhAuthMsg"></div>
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Emergency Stop &amp; Kontrol Izin</span>
+          <span class="nh-tag ${state.companionHalted ? 'risk-high' : 'risk-low'}">${state.companionHalted ? 'DIHENTIKAN' : 'NORMAL'}</span>
+        </div>
+        <div class="nh-row">
+          <button type="button" class="nh-btn danger" id="nhSecStop">Aktifkan Emergency Stop</button>
+          ${state.companionHalted ? `<button type="button" class="nh-btn ok" id="nhSecResume">Aktifkan Kembali</button>` : ''}
+        </div>
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head"><span>Tugas Terjadwal Lokal</span><span class="nh-tag">${state.schedules.length}</span></div>
+        ${state.companionConnected ? `
+          <div class="nh-row">
+            <input class="nh-input" id="nhSchName" placeholder="Nama jadwal (mis. Cek Kesehatan PC)" style="flex:1;" />
+            <input class="nh-input" id="nhSchMin" type="number" min="1" max="1440" value="60" style="width:82px;" title="Interval menit" />
+            <button type="button" class="nh-btn primary" id="nhSchAdd">+ Jadwal</button>
+          </div>
+          <div class="nh-list">
+            ${state.schedules.map(s => `
+              <div class="nh-item">
+                <div><strong>${esc(s.name)}</strong><div class="nh-muted">Tiap ${s.intervalMinutes} menit · ${esc(s.action)}</div></div>
+                <button type="button" class="nh-btn danger" data-rm-sch="${esc(s.id)}">Hapus</button>
+              </div>
+            `).join('') || '<div class="nh-muted">Belum ada jadwal aktif.</div>'}
+          </div>
+        ` : '<div class="nh-muted">Hubungkan Desktop Companion untuk mengelola jadwal otomatis lokal.</div>'}
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head"><span>Audit Log &amp; Rollback</span><span class="nh-tag">${state.audit.length} entri</span></div>
+        <div class="nh-list">
+          ${state.audit.slice(0, 20).map(a => `
+            <div class="nh-item">
+              <div>
+                <strong>${esc(a.action)}${a.tool ? ' · ' + esc(a.tool) : ''}</strong>
+                <div class="nh-muted">${esc(a.detail)}</div>
+                <div class="nh-muted" style="font-size:10.5px;">${esc(a.ts)}</div>
+              </div>
+              ${a.rollbackId ? `<button type="button" class="nh-btn danger" data-rb-audit="${esc(a.rollbackId)}">↺ Rollback</button>` : `<span class="nh-tag">${esc(a.status)}</span>`}
+            </div>
+          `).join('') || '<div class="nh-muted">Belum ada catatan audit lokal.</div>'}
+        </div>
+      </div>
+    `;
+    document.getElementById('nhAuthLogin')?.addEventListener('click', async () => {
+      const inp = document.getElementById('nhOwnerPass');
+      const msg = document.getElementById('nhAuthMsg');
+      if (!inp.value.trim()) { msg.textContent = 'Masukkan passcode pemilik terlebih dahulu.'; return; }
+      msg.textContent = 'Memverifikasi di server…';
+      try {
+        await loginServerAuth(inp.value);
+        inp.value = '';
+        renderHub();
+      } catch (e) { msg.style.color = '#ef4444'; msg.textContent = e.message; }
+    });
+    document.getElementById('nhAuthLogout')?.addEventListener('click', async () => {
+      await logoutServerAuth();
+      renderHub();
+    });
+    document.getElementById('nhAuthRefresh')?.addEventListener('click', async () => {
+      await refreshAuthStatus();
+      renderHub();
+    });
+    document.getElementById('nhSecStop')?.addEventListener('click', handleEmergencyStop);
+    document.getElementById('nhSecResume')?.addEventListener('click', async () => {
+      try {
+        await apiCompanion('/api/resume', { method: 'POST' });
+        state.companionHalted = false;
+        updateHeaderBadge();
+        renderHub();
+      } catch (e) { alert(e.message); }
+    });
+    document.getElementById('nhSchAdd')?.addEventListener('click', async () => {
+      const name = document.getElementById('nhSchName').value.trim() || 'Cek Kesehatan PC';
+      const intervalMinutes = Number(document.getElementById('nhSchMin').value) || 60;
+      try {
+        const prev = await apiCompanion('/api/tools/preview', { method: 'POST', body: { tool: 'scheduler.add', args: { name, intervalMinutes, action: 'system.diagnostics' } } });
+        if (!confirm('Konfirmasi Jadwal:\n' + prev.data.preview)) return;
+        await apiCompanion('/api/tools/execute', { method: 'POST', body: { tool: 'scheduler.add', approved: true, approvalId: prev.data.approvalId } });
+        await refreshCompanion(true);
+        renderHub();
+      } catch (e) { alert(e.message); }
+    });
+    body.querySelectorAll('[data-rm-sch]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          const prev = await apiCompanion('/api/tools/preview', { method: 'POST', body: { tool: 'scheduler.remove', args: { id: btn.dataset.rmSch } } });
+          if (!confirm(prev.data.preview)) return;
+          await apiCompanion('/api/tools/execute', { method: 'POST', body: { tool: 'scheduler.remove', approved: true, approvalId: prev.data.approvalId } });
+          await refreshCompanion(true);
+          renderHub();
+        } catch (e) { alert(e.message); }
+      });
+    });
+    body.querySelectorAll('[data-rb-audit]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          const r = await apiCompanion('/api/rollback', { method: 'POST', body: { rollbackId: btn.dataset.rbAudit } });
+          alert('Rollback berhasil: ' + r.data.filePath);
+          await refreshCompanion(true);
+          renderHub();
+        } catch (e) { alert('Rollback gagal: ' + e.message); }
+      });
+    });
+  }
+
+  function renderHub() {
+    const body = document.getElementById('nhBody');
+    const badge = document.getElementById('nhModeBadge');
+    if (!body) return;
+    if (badge) badge.textContent = state.policy;
+    document.querySelectorAll('#nhTabs .nova-hub-tab').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tab === state.tab);
+      if (btn.dataset.tab === 'memory') btn.textContent = `Memori (${state.memories.length})`;
+    });
+    if (state.tab === 'agent') renderAgentTab(body);
+    else if (state.tab === 'model') renderModelTab(body);
+    else if (state.tab === 'device') renderDeviceTab(body);
+    else if (state.tab === 'memory') renderMemoryTab(body);
+    else if (state.tab === 'security') renderSecurityTab(body);
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    injectEntryButtons();
+    probeLocalNetworkPermission();
+    refreshAuthStatus();
+    refreshCompanion(true);
+  });
+})();

@@ -1,0 +1,550 @@
+'use strict';
+
+/**
+ * NOVA Pilot — Hardened Computer Use & Windows UI Automation Foundation
+ * Strictly opt-in (`config.pilotEnabled === true`), gated by Preview -> Approval -> Emergency Stop -> Audit Log.
+ *
+ * Security invariants:
+ * - Simultaneous PID + target window title validation (both REQUIRED for type_text & press_key)
+ * - Atomic execution-time foreground re-verification (eliminates TOCTOU window-switch race)
+ * - Single shared normalizer for Preview & Execution so Preview matches actual action 100%
+ * - All spawned processes registered for immediate Emergency Stop termination
+ */
+
+const os = require('os');
+const path = require('path');
+const { execFile } = require('child_process');
+
+const SAFE_KEYS = Object.freeze({
+  ENTER: '{ENTER}',
+  TAB: '{TAB}',
+  ESC: '{ESC}',
+  UP: '{UP}',
+  DOWN: '{DOWN}',
+  PGUP: '{PGUP}',
+  PGDN: '{PGDN}'
+});
+
+const ALLOWED_KINDS = new Set(['focus_window', 'open_url', 'type_text', 'press_key', 'mouse_click']);
+
+const BLOCKED_TARGET_PROCESSES = new Set([
+  'powershell', 'pwsh', 'cmd', 'regedit', 'taskmgr', 'mmc',
+  'msiexec', 'conhost', 'windowsterminal', 'wt', 'secpol', 'gpedit'
+]);
+
+function escapePsSingle(str) {
+  return String(str || '').replace(/'/g, "''");
+}
+
+function runPs(script, { timeout = 8000, signal, registerChild } = {}) {
+  return new Promise((resolve, reject) => {
+    if (os.platform() !== 'win32') {
+      return reject(new Error('NOVA Pilot UI Automation saat ini hanya mendukung Windows.'));
+    }
+    const child = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      timeout,
+      windowsHide: true,
+      signal
+    }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(String(stderr || err.message || 'PowerShell UI Automation gagal.').trim()));
+      resolve(String(stdout || '').trim());
+    });
+    if (typeof registerChild === 'function') registerChild(child);
+  });
+}
+
+/**
+ * Single source of truth for validating & normalizing pilot.action parameters.
+ * Used by BOTH buildPreview() and executePilotAction() so preview ALWAYS reflects the exact actual action.
+ */
+function normalizePilotAction(args = {}) {
+  const src = (args && typeof args === 'object' && !Array.isArray(args)) ? args : {};
+  const kind = String(src.kind || '').toLowerCase().trim();
+  if (!ALLOWED_KINDS.has(kind)) {
+    throw new Error('Aksi Pilot tidak didukung (didukung: focus_window, open_url, type_text, press_key).');
+  }
+
+  const rawTitle = String(src.targetWindowTitle ?? src.windowTitle ?? '').trim();
+  const targetWindowTitle = rawTitle.replace(/[\r\n'"`$;|&<>]/g, '').trim().slice(0, 80);
+  const hasPidField = src.expectedPid !== undefined && src.expectedPid !== null && String(src.expectedPid).trim() !== '';
+  const parsedPid = hasPidField ? Number(src.expectedPid) : null;
+  const expectedPid = (parsedPid !== null && Number.isInteger(parsedPid) && parsedPid > 0) ? parsedPid : null;
+  const expectedProcessName = String(src.expectedProcessName || '').replace(/[^a-zA-Z0-9._-]/g, '').trim().slice(0, 64);
+
+  if (hasPidField && expectedPid === null) {
+    throw new Error('Keamanan NOVA Pilot: expectedPid harus berupa bilangan bulat positif (> 0).');
+  }
+
+  if (kind === 'focus_window') {
+    if (!targetWindowTitle) {
+      throw new Error('Keamanan NOVA Pilot: targetWindowTitle / windowTitle wajib diisi untuk focus_window.');
+    }
+    return {
+      kind,
+      targetWindowTitle,
+      expectedPid,
+      expectedProcessName
+    };
+  }
+
+  if (kind === 'open_url') {
+    const rawUrl = String(src.url || '').trim();
+    if (!/^https:\/\/[^\s"'`<>]{3,392}$/i.test(rawUrl)) {
+      throw new Error('Keamanan NOVA Pilot: open_url hanya mengizinkan tautan https:// yang valid (maks 400 karakter, tanpa spasi).');
+    }
+    let parsed;
+    try { parsed = new URL(rawUrl); } catch (e) {
+      throw new Error('Keamanan NOVA Pilot: format URL https:// tidak valid.');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Keamanan NOVA Pilot: hanya protokol https:// yang diizinkan.');
+    }
+    return {
+      kind,
+      actualUrl: parsed.href
+    };
+  }
+
+  // Simultaneous PID + targetWindowTitle validation is MANDATORY for keyboard input actions!
+  if (!targetWindowTitle || !expectedPid) {
+    throw new Error('Keamanan NOVA Pilot: expectedPid (PID proses > 0) DAN targetWindowTitle wajib ditentukan secara bersamaan sebelum mengetik atau menekan tombol.');
+  }
+
+  if (kind === 'type_text') {
+    const rawText = String(src.text || '');
+    // Strip SendKeys special modifier characters (+ ^ % ~ ( ) { }) and quotes/newlines so no unintended shortcuts can fire
+    const actualText = rawText.replace(/[+^%~(){}\r\n'"`$]/g, '').trim().slice(0, 200);
+    if (!actualText) {
+      throw new Error('Keamanan NOVA Pilot: text wajib diisi (karakter teks biasa tanpa modifier shortcut).');
+    }
+    return {
+      kind,
+      targetWindowTitle,
+      expectedPid,
+      expectedProcessName,
+      actualText,
+      sanitizedDiff: rawText.trim() !== actualText
+    };
+  }
+
+  if (kind === 'press_key') {
+    const key = String(src.key || '').toUpperCase().trim();
+    if (!SAFE_KEYS[key]) {
+      throw new Error('Keamanan NOVA Pilot: tombol tidak diizinkan (hanya: ' + Object.keys(SAFE_KEYS).join(', ') + ').');
+    }
+    return {
+      kind,
+      targetWindowTitle,
+      expectedPid,
+      expectedProcessName,
+      actualKey: key,
+      sendKeysToken: SAFE_KEYS[key]
+    };
+  }
+
+  if (kind === 'mouse_click') {
+    const x = Number(src.x);
+    const y = Number(src.y);
+    const button = String(src.button || 'left').toLowerCase().trim();
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x > 7680 || y > 4320) {
+      throw new Error('Keamanan NOVA Pilot: koordinat mouse_click (x, y) harus integer valid di dalam batas layar.');
+    }
+    if (button !== 'left' && button !== 'right') {
+      throw new Error('Keamanan NOVA Pilot: button mouse_click hanya boleh "left" atau "right".');
+    }
+    return {
+      kind,
+      targetWindowTitle,
+      expectedPid,
+      expectedProcessName,
+      x,
+      y,
+      button
+    };
+  }
+
+  throw new Error('Aksi Pilot tidak valid.');
+}
+
+/**
+ * Generates a complete, faithful preview matching the exact normalized payload executed by executePilotAction().
+ */
+function formatPilotPreview(args = {}) {
+  const norm = normalizePilotAction(args);
+  const targetParts = [];
+  if (norm.targetWindowTitle) targetParts.push(`targetWindow="${norm.targetWindowTitle}"`);
+  if (norm.expectedPid) targetParts.push(`expectedPid=${norm.expectedPid}`);
+  if (norm.expectedProcessName) targetParts.push(`process="${norm.expectedProcessName}"`);
+
+  if (norm.kind === 'focus_window') {
+    return `NOVA Pilot [focus_window]: mengalihkan fokus ke ${targetParts.join(' & ')} lalu memverifikasi ulang foreground window aktif.`;
+  }
+  if (norm.kind === 'open_url') {
+    return `NOVA Pilot [open_url]: membuka URL aktual "${norm.actualUrl}" di browser default (https-only).`;
+  }
+  if (norm.kind === 'type_text') {
+    const sanitizeNote = norm.sanitizedDiff ? ' [karakter modifier shortcut telah dibersihkan]' : '';
+    return `NOVA Pilot [type_text]: mengetik teks aktual persis "${norm.actualText}" (${norm.actualText.length} karakter${sanitizeNote}) ke ${targetParts.join(' & ')}. Verifikasi ganda PID + judul window dilakukan sebelum dan tepat saat eksekusi.`;
+  }
+  if (norm.kind === 'press_key') {
+    return `NOVA Pilot [press_key]: menekan tombol aman "${norm.actualKey}" (token ${norm.sendKeysToken}) ke ${targetParts.join(' & ')}. Verifikasi ganda PID + judul window dilakukan sebelum dan tepat saat eksekusi.`;
+  }
+  if (norm.kind === 'mouse_click') {
+    return `NOVA Pilot [mouse_click]: klik ${norm.button} pada koordinat (${norm.x}, ${norm.y}) di ${targetParts.join(' & ')}. Verifikasi ganda PID + judul window + proses aman dilakukan sebelum dan tepat saat eksekusi.`;
+  }
+  return `NOVA Pilot [${norm.kind}]`;
+}
+
+async function getForegroundWindowInfo({ signal, registerChild, execPsFn = runPs } = {}) {
+  if (os.platform() !== 'win32' && execPsFn === runPs) {
+    return { pid: 0, title: '', processName: '' };
+  }
+  const ps = [
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class NovaWin { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); }' -ErrorAction SilentlyContinue;",
+    '$h = [NovaWin]::GetForegroundWindow();',
+    '$sb = New-Object System.Text.StringBuilder 512;',
+    '[void][NovaWin]::GetWindowText($h, $sb, 512);',
+    '[uint32]$p = 0; [void][NovaWin]::GetWindowThreadProcessId($h, [ref]$p);',
+    '$proc = Get-Process -Id $p -ErrorAction SilentlyContinue;',
+    '@{ pid = [int]$p; title = $sb.ToString(); processName = if($proc){$proc.ProcessName}else{""} } | ConvertTo-Json -Compress'
+  ].join(' ');
+  const raw = await execPsFn(ps, { timeout: 6000, signal, registerChild });
+  try { return JSON.parse(raw || '{}'); } catch (e) { return { pid: 0, title: '', processName: '' }; }
+}
+
+async function inspectScreen({ signal, registerChild, execPsFn = runPs } = {}) {
+  if (os.platform() !== 'win32' && execPsFn === runPs) {
+    return {
+      ok: true,
+      tool: 'pilot.inspectScreen',
+      output: 'Platform non-Windows (mode ringkas — UI Automation Windows tidak aktif di Linux/macOS).',
+      data: { windows: [], foreground: { pid: 0, title: '', processName: '' } }
+    };
+  }
+  const ps = `Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object -First 20 @{Name='pid';Expression={$_.Id}}, @{Name='processName';Expression={$_.ProcessName}}, @{Name='title';Expression={$_.MainWindowTitle}} | ConvertTo-Json -Compress`;
+  const [raw, foreground] = await Promise.all([
+    execPsFn(ps, { timeout: 6000, signal, registerChild }),
+    getForegroundWindowInfo({ signal, registerChild, execPsFn }).catch(() => ({ pid: 0, title: '', processName: '' }))
+  ]);
+  let list = [];
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    list = Array.isArray(parsed) ? parsed : [parsed];
+  } catch (e) { list = []; }
+  const summary = list.map(w => `[PID ${w.pid}] ${w.processName}: ${w.title}`).join(' | ') || 'Tidak ada jendela aktif terdeteksi.';
+  const fgText = foreground && foreground.pid ? `Foreground: [PID ${foreground.pid}] ${foreground.processName || ''} "${foreground.title || ''}"` : 'Foreground: tidak terdeteksi';
+  return {
+    ok: true,
+    tool: 'pilot.inspectScreen',
+    output: `${fgText} | Jendela aktif (${list.length}): ${summary.slice(0, 800)}`,
+    data: { foreground, windows: list }
+  };
+}
+
+async function captureScreenshot(security, { signal, execPsFn = runPs } = {}) {
+  if (!security.config.pilotEnabled) {
+    throw new Error('NOVA Pilot belum diaktifkan. Aktifkan "pilotEnabled": true di ~/.nova-companion/config.json dengan izin Anda.');
+  }
+  const filename = 'screen-' + Date.now() + '.png';
+  const outPath = path.join(security.capturesDir, filename);
+  const safeOut = escapePsSingle(outPath);
+  const ps = [
+    'Add-Type -AssemblyName System.Windows.Forms,System.Drawing;',
+    '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen;',
+    '$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height);',
+    '$g = [System.Drawing.Graphics]::FromImage($bmp);',
+    '$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size);',
+    `$bmp.Save('${safeOut}', [System.Drawing.Imaging.ImageFormat]::Png);`,
+    '$g.Dispose(); $bmp.Dispose();'
+  ].join(' ');
+  await execPsFn(ps, { timeout: 8000, signal, registerChild: security.registerChildProcess });
+  return {
+    ok: true,
+    tool: 'pilot.screenshot',
+    output: `Screenshot verifikasi visual tersimpan aman di ${outPath}.`,
+    data: { path: outPath, filename }
+  };
+}
+
+/**
+ * Validates BOTH expectedPid AND targetWindowTitle simultaneously against live foreground window.
+ */
+async function verifyForegroundTarget(args = {}, { signal, registerChild, getForegroundFn = null, requireBoth = true } = {}) {
+  const expectedTitle = String(args.targetWindowTitle ?? args.windowTitle ?? '').trim();
+  const hasPid = args.expectedPid !== undefined && args.expectedPid !== null && String(args.expectedPid).trim() !== '';
+  const expectedPid = hasPid ? Number(args.expectedPid) : null;
+  const expectedProcessName = String(args.expectedProcessName || '').trim();
+
+  if (requireBoth) {
+    if (!expectedTitle || !Number.isInteger(expectedPid) || expectedPid <= 0) {
+      throw new Error('Keamanan NOVA Pilot: expectedPid (integer > 0) DAN targetWindowTitle wajib ditentukan secara bersamaan.');
+    }
+  } else if (!expectedTitle && (!Number.isInteger(expectedPid) || expectedPid <= 0)) {
+    throw new Error('Keamanan NOVA Pilot: minimal targetWindowTitle atau expectedPid valid wajib ditentukan.');
+  }
+
+  const fg = typeof getForegroundFn === 'function'
+    ? await getForegroundFn({ signal })
+    : await getForegroundWindowInfo({ signal, registerChild });
+
+  const actualPid = Number(fg?.pid || 0);
+  const actualTitle = String(fg?.title || '');
+  const actualProc = String(fg?.processName || '');
+
+  if (expectedPid && actualPid !== expectedPid) {
+    throw new Error(`Verifikasi PID gagal! Foreground aktif: PID ${actualPid} ("${actualTitle}"), diharapkan: PID ${expectedPid} ("${expectedTitle}"). Aksi dibatalkan.`);
+  }
+  if (expectedTitle && !actualTitle.toLowerCase().includes(expectedTitle.toLowerCase())) {
+    throw new Error(`Verifikasi target window gagal! Foreground aktif: "${actualTitle}" (PID ${actualPid}), diharapkan mengandung "${expectedTitle}" (PID ${expectedPid || '-'}). Aksi dibatalkan.`);
+  }
+  if (BLOCKED_TARGET_PROCESSES.has(actualProc.toLowerCase())) {
+    throw new Error(`Keamanan NOVA Pilot: target aplikasi "${actualProc}" (PID ${actualPid}) termasuk proses sistem/shell yang diblokir.`);
+  }
+  if (expectedProcessName && actualProc.toLowerCase() !== expectedProcessName.toLowerCase()) {
+    throw new Error(`Verifikasi nama proses gagal! Foreground aktif: "${actualProc}" (PID ${actualPid}), diharapkan: "${expectedProcessName}". Aksi dibatalkan.`);
+  }
+  return { pid: actualPid, title: actualTitle, processName: actualProc };
+}
+
+function parseExecutionProof(rawExec, expectedPid, actionKind) {
+  let parsed = null;
+  try {
+    parsed = JSON.parse(String(rawExec || '').trim());
+  } catch (e) {
+    throw new Error(`FAIL_CLOSED [${actionKind}]: bukti eksekusi tidak valid (JSON kosong/rusak). Status sukses ditolak.`);
+  }
+  if (!parsed || parsed.verifiedAtExecution !== true) {
+    throw new Error(`FAIL_CLOSED [${actionKind}]: verifiedAtExecution tidak terbukti true pada output eksekusi.`);
+  }
+  if (expectedPid && Number(parsed.pid) !== Number(expectedPid)) {
+    throw new Error(`FAIL_CLOSED [${actionKind}]: PID bukti eksekusi (${parsed.pid}) tidak cocok dengan expectedPid (${expectedPid}).`);
+  }
+  return parsed;
+}
+
+function buildBlockedProcessPsArray() {
+  return [...BLOCKED_TARGET_PROCESSES].map(p => `'${p}'`).join(',');
+}
+
+function buildAtomicVerifiedMouseClickScript({ expectedPid, targetWindowTitle, expectedProcessName = '', x, y, button = 'left' }) {
+  const safeTitle = escapePsSingle(targetWindowTitle.toLowerCase());
+  const safeProc = escapePsSingle(expectedProcessName.toLowerCase());
+  const blockedList = buildBlockedProcessPsArray();
+  const downFlag = button === 'right' ? '0x0008' : '0x0002';
+  const upFlag = button === 'right' ? '0x0010' : '0x0004';
+  return [
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; [StructLayout(LayoutKind.Sequential)] public struct NPOINT { public int X; public int Y; } [StructLayout(LayoutKind.Sequential)] public struct NRECT { public int Left; public int Top; public int Right; public int Bottom; } public class NovaMouseV3 { [DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern IntPtr WindowFromPoint(NPOINT pt); [DllImport(\"user32.dll\")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags); [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out NRECT lpRect); [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out NPOINT lpPoint); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo); }' -ErrorAction SilentlyContinue;",
+    'Add-Type -AssemblyName System.Windows.Forms;',
+    '$dpiOk = $false; try { $dpiOk = [NovaMouseV3]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}; if (-not $dpiOk) { try { $dpiOk = [NovaMouseV3]::SetProcessDPIAware() } catch {} };',
+    '$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen;',
+    `if (${x} -lt $vs.Left -or ${x} -ge $vs.Right -or ${y} -lt $vs.Top -or ${y} -ge $vs.Bottom) { Write-Error "BOUNDS_ABORT: Koordinat (${x},${y}) di luar VirtualScreen ($($vs.Left),$($vs.Top)..$($vs.Right),$($vs.Bottom))."; exit 5 }`,
+    '$fg = [NovaMouseV3]::GetForegroundWindow();',
+    '$sb = New-Object System.Text.StringBuilder 512; [void][NovaMouseV3]::GetWindowText($fg, $sb, 512); $title = $sb.ToString();',
+    '[uint32]$fgPid = 0; [void][NovaMouseV3]::GetWindowThreadProcessId($fg, [ref]$fgPid);',
+    '$proc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue; $procName = if ($proc) { $proc.ProcessName } else { "" };',
+    `$blocked = @(${blockedList});`,
+    'if ($blocked -contains $procName.ToLowerInvariant()) { Write-Error "BLOCKED_PROCESS_ABORT: Proses $procName diblokir."; exit 6 }',
+    `if ([int]$fgPid -ne ${expectedPid}) { Write-Error "TOCTOU_ABORT: Foreground PID berubah menjadi $fgPid (diharapkan ${expectedPid})."; exit 2 }`,
+    `if (-not $title.ToLowerInvariant().Contains('${safeTitle}')) { Write-Error "TOCTOU_ABORT: Foreground window berubah menjadi '$title'."; exit 3 }`,
+    safeProc ? `if ($procName.ToLowerInvariant() -ne '${safeProc}') { Write-Error "TOCTOU_ABORT: Proses berubah menjadi '$procName'."; exit 4 }` : '',
+    '$rect = New-Object NRECT; if (-not [NovaMouseV3]::GetWindowRect($fg, [ref]$rect)) { Write-Error "RECT_ABORT: Gagal membaca batas jendela target."; exit 7 }',
+    `if (${x} -lt $rect.Left -or ${x} -gt $rect.Right -or ${y} -lt $rect.Top -or ${y} -gt $rect.Bottom) { Write-Error "WINDOW_BOUNDS_ABORT: Koordinat (${x},${y}) di luar jendela target ($($rect.Left),$($rect.Top)..$($rect.Right),$($rect.Bottom))."; exit 8 }`,
+    `$pt = New-Object NPOINT; $pt.X = ${x}; $pt.Y = ${y};`,
+    '$hPt = [NovaMouseV3]::WindowFromPoint($pt); $hRoot = [NovaMouseV3]::GetAncestor($hPt, 2);',
+    '[uint32]$ptPid = 0; [void][NovaMouseV3]::GetWindowThreadProcessId($hRoot, [ref]$ptPid);',
+    `if ($hRoot -ne $fg -or [int]$ptPid -ne ${expectedPid}) { Write-Error "WINDOW_UNDER_POINT_ABORT: Jendela di bawah (${x},${y}) adalah PID $ptPid (bukan target PID ${expectedPid})."; exit 9 }`,
+    `$moved = [NovaMouseV3]::SetCursorPos(${x}, ${y});`,
+    'if (-not $moved) { Write-Error "CURSOR_MOVE_ABORT: SetCursorPos mengembalikan false — eksekusi klik dibatalkan."; exit 11 }',
+    '$curPt = New-Object NPOINT; $gotCur = [NovaMouseV3]::GetCursorPos([ref]$curPt);',
+    `if (-not $gotCur -or [Math]::Abs($curPt.X - ${x}) -gt 1 -or [Math]::Abs($curPt.Y - ${y}) -gt 1) { Write-Error "CURSOR_POS_ABORT: Posisi kursor aktual ($($curPt.X),$($curPt.Y)) tidak cocok dengan target (${x},${y}) — klik dibatalkan."; exit 12 }`,
+    `[NovaMouseV3]::mouse_event(${downFlag}, 0, 0, 0, [UIntPtr]::Zero);`,
+    `[NovaMouseV3]::mouse_event(${upFlag}, 0, 0, 0, [UIntPtr]::Zero);`,
+    '$fgAfter = [NovaMouseV3]::GetForegroundWindow(); [uint32]$afterPid = 0; [void][NovaMouseV3]::GetWindowThreadProcessId($fgAfter, [ref]$afterPid);',
+    `if ([int]$afterPid -ne ${expectedPid}) { Write-Error "FOCUS_CHANGE_ABORT: Fokus berpindah ke PID $afterPid saat klik."; exit 10 }`,
+    `@{ pid = [int]$fgPid; pointPid = [int]$ptPid; title = $title; processName = $procName; x = ${x}; y = ${y}; actualX = $curPt.X; actualY = $curPt.Y; cursorMoved = $moved; dpiAware = $dpiOk; verifiedAtExecution = $true } | ConvertTo-Json -Compress`
+  ].filter(Boolean).join(' ');
+}
+
+function buildAtomicVerifiedSendKeysScript({ expectedPid, targetWindowTitle, expectedProcessName = '', sendKeysPayload }) {
+  const safeTitle = escapePsSingle(targetWindowTitle.toLowerCase());
+  const safeProc = escapePsSingle(expectedProcessName.toLowerCase());
+  const safePayload = escapePsSingle(sendKeysPayload);
+  const blockedList = buildBlockedProcessPsArray();
+  return [
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class NovaWinExec { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); }' -ErrorAction SilentlyContinue;",
+    'Add-Type -AssemblyName System.Windows.Forms;',
+    '$h = [NovaWinExec]::GetForegroundWindow();',
+    '$sb = New-Object System.Text.StringBuilder 512;',
+    '[void][NovaWinExec]::GetWindowText($h, $sb, 512);',
+    '[uint32]$p = 0; [void][NovaWinExec]::GetWindowThreadProcessId($h, [ref]$p);',
+    '$title = $sb.ToString();',
+    '$proc = Get-Process -Id $p -ErrorAction SilentlyContinue;',
+    '$procName = if ($proc) { $proc.ProcessName } else { "" };',
+    `$blocked = @(${blockedList});`,
+    'if ($blocked -contains $procName.ToLowerInvariant()) { Write-Error "BLOCKED_PROCESS_ABORT: Proses $procName diblokir."; exit 6 }',
+    `if ([int]$p -ne ${expectedPid}) { Write-Error "TOCTOU_ABORT: Foreground PID berubah menjadi $p (diharapkan ${expectedPid}) tepat saat eksekusi."; exit 2 }`,
+    `if (-not $title.ToLowerInvariant().Contains('${safeTitle}')) { Write-Error "TOCTOU_ABORT: Foreground window berubah menjadi '$title' (diharapkan mengandung '${safeTitle}') tepat saat eksekusi."; exit 3 }`,
+    safeProc ? `if ($procName.ToLowerInvariant() -ne '${safeProc}') { Write-Error "TOCTOU_ABORT: Proses berubah menjadi '$procName' (diharapkan '${safeProc}') tepat saat eksekusi."; exit 4 }` : '',
+    `[System.Windows.Forms.SendKeys]::SendWait('${safePayload}');`,
+    '@{ pid = [int]$p; title = $title; processName = $procName; verifiedAtExecution = $true } | ConvertTo-Json -Compress'
+  ].filter(Boolean).join(' ');
+}
+
+async function executePilotAction(args = {}, security, { signal, execPsFn = runPs, getForegroundFn = null } = {}) {
+  if (!security.config.pilotEnabled) {
+    throw new Error('NOVA Pilot belum diaktifkan. Ubah "pilotEnabled": true di ~/.nova-companion/config.json untuk memberi izin kontrol UI.');
+  }
+
+  const norm = normalizePilotAction(args);
+  const registerChild = security.registerChildProcess;
+
+  if (norm.kind === 'focus_window') {
+    const safeTitle = escapePsSingle(norm.targetWindowTitle);
+    const ps = `$ws = New-Object -ComObject WScript.Shell; $ok = $ws.AppActivate('${safeTitle}'); if (-not $ok) { Write-Error 'Jendela target tidak ditemukan'; exit 2 }`;
+    await execPsFn(ps, { timeout: 5000, signal, registerChild });
+    // Re-verify foreground actually switched to the expected target window (and PID if provided)
+    const fg = await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: Boolean(norm.expectedPid) });
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Fokus jendela dialihkan dan diverifikasi pada "${fg.title}" (PID ${fg.pid}).`,
+      data: { kind: norm.kind, title: fg.title, pid: fg.pid, processName: fg.processName, verifiedAtExecution: true }
+    };
+  }
+
+  if (norm.kind === 'open_url') {
+    const safeUrl = escapePsSingle(norm.actualUrl);
+    await execPsFn(`Start-Process '${safeUrl}'`, { timeout: 5000, signal, registerChild });
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Browser diarahkan ke ${norm.actualUrl}.`,
+      data: { kind: norm.kind, url: norm.actualUrl }
+    };
+  }
+
+  if (norm.kind === 'type_text') {
+    // 1. Pre-execution simultaneous PID + window title verification
+    await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
+    // 2. Atomic execution-time re-verification right before SendKeys::SendWait (blocks TOCTOU focus steal)
+    const atomicPs = buildAtomicVerifiedSendKeysScript({
+      expectedPid: norm.expectedPid,
+      targetWindowTitle: norm.targetWindowTitle,
+      expectedProcessName: norm.expectedProcessName,
+      sendKeysPayload: norm.actualText
+    });
+    const rawExec = await execPsFn(atomicPs, { timeout: 6000, signal, registerChild });
+    // Fail-closed: MUST have valid JSON execution proof with verifiedAtExecution === true & matching PID!
+    let verifiedFg = parseExecutionProof(rawExec, norm.expectedPid, 'type_text');
+    if (typeof getForegroundFn === 'function') {
+      verifiedFg = await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
+    }
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Teks aktual "${norm.actualText}" (${norm.actualText.length} karakter) dikirim & terverifikasi ke "${verifiedFg.title}" (PID ${verifiedFg.pid}).`,
+      data: {
+        kind: norm.kind,
+        actualText: norm.actualText,
+        length: norm.actualText.length,
+        targetPid: verifiedFg.pid,
+        targetTitle: verifiedFg.title,
+        verifiedPreExec: true,
+        verifiedAtExecution: true
+      }
+    };
+  }
+
+  if (norm.kind === 'press_key') {
+    // 1. Pre-execution simultaneous PID + window title verification
+    await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
+    // 2. Atomic execution-time re-verification right before SendKeys::SendWait
+    const atomicPs = buildAtomicVerifiedSendKeysScript({
+      expectedPid: norm.expectedPid,
+      targetWindowTitle: norm.targetWindowTitle,
+      expectedProcessName: norm.expectedProcessName,
+      sendKeysPayload: norm.sendKeysToken
+    });
+    const rawExec = await execPsFn(atomicPs, { timeout: 6000, signal, registerChild });
+    // Fail-closed: MUST have valid JSON execution proof with verifiedAtExecution === true & matching PID!
+    let verifiedFg = parseExecutionProof(rawExec, norm.expectedPid, 'press_key');
+    if (typeof getForegroundFn === 'function') {
+      verifiedFg = await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
+    }
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Tombol aman ${norm.actualKey} (${norm.sendKeysToken}) dikirim & terverifikasi ke "${verifiedFg.title}" (PID ${verifiedFg.pid}).`,
+      data: {
+        kind: norm.kind,
+        key: norm.actualKey,
+        sendKeysToken: norm.sendKeysToken,
+        targetPid: verifiedFg.pid,
+        targetTitle: verifiedFg.title,
+        verifiedPreExec: true,
+        verifiedAtExecution: true
+      }
+    };
+  }
+
+  if (norm.kind === 'mouse_click') {
+    await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
+    const atomicMousePs = buildAtomicVerifiedMouseClickScript({
+      expectedPid: norm.expectedPid,
+      targetWindowTitle: norm.targetWindowTitle,
+      expectedProcessName: norm.expectedProcessName,
+      x: norm.x,
+      y: norm.y,
+      button: norm.button
+    });
+    const rawExec = await execPsFn(atomicMousePs, { timeout: 6000, signal, registerChild });
+    // Fail-closed: MUST have valid JSON proof with verifiedAtExecution === true, cursorMoved === true, matching PID & pointPid!
+    const proof = parseExecutionProof(rawExec, norm.expectedPid, 'mouse_click');
+    if (Number(proof.pointPid) !== norm.expectedPid) {
+      throw new Error(`FAIL_CLOSED [mouse_click]: pointPid (${proof.pointPid}) tidak cocok dengan expectedPid (${norm.expectedPid}).`);
+    }
+    if (proof.cursorMoved !== true || !Number.isFinite(Number(proof.actualX)) || !Number.isFinite(Number(proof.actualY))) {
+      throw new Error('FAIL_CLOSED [mouse_click]: bukti SetCursorPos / GetCursorPos tidak valid.');
+    }
+    if (Math.abs(Number(proof.actualX) - norm.x) > 1 || Math.abs(Number(proof.actualY) - norm.y) > 1) {
+      throw new Error(`FAIL_CLOSED [mouse_click]: posisi kursor aktual (${proof.actualX},${proof.actualY}) melenceng dari target (${norm.x},${norm.y}).`);
+    }
+    if (typeof getForegroundFn === 'function') {
+      await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
+    }
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Klik mouse ${norm.button} (${norm.x}, ${norm.y}) terverifikasi pada "${proof.title}" (PID ${proof.pid}, WindowFromPoint PID ${proof.pointPid}, DPI-aware=${Boolean(proof.dpiAware)}).`,
+      data: {
+        kind: norm.kind,
+        x: norm.x,
+        y: norm.y,
+        button: norm.button,
+        targetPid: proof.pid,
+        pointPid: proof.pointPid,
+        targetTitle: proof.title,
+        dpiAware: Boolean(proof.dpiAware),
+        verifiedPreExec: true,
+        verifiedAtExecution: true
+      }
+    };
+  }
+
+  throw new Error('Aksi Pilot tidak didukung.');
+}
+
+module.exports = {
+  SAFE_KEYS,
+  BLOCKED_TARGET_PROCESSES,
+  normalizePilotAction,
+  formatPilotPreview,
+  parseExecutionProof,
+  inspectScreen,
+  getForegroundWindowInfo,
+  verifyForegroundTarget,
+  buildAtomicVerifiedSendKeysScript,
+  buildAtomicVerifiedMouseClickScript,
+  captureScreenshot,
+  executePilotAction
+};
