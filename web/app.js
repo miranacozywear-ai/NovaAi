@@ -4644,7 +4644,9 @@
     return [base,hub].filter(Boolean).join('\n').slice(0,800);
   }
   // Intercept quick memory chat commands ("ingat: ...", "cek memori", "hapus memori")
+  // When Desktop Companion is connected, delegate to OpenJarvis Persistent BM25 Memory via NOVA_AGENT_BRIDGE!
   if($('chatForm'))$('chatForm').addEventListener('submit',e=>{
+    if(window.NOVA_AGENT_BRIDGE&&window.NOVA_AGENT_BRIDGE.getStatus&&window.NOVA_AGENT_BRIDGE.getStatus().companionConnected)return;
     const qEl=$('question');
     const txt=String(qEl?qEl.value:'').trim();
     if(!txt)return;
