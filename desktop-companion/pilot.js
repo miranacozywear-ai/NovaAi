@@ -333,32 +333,35 @@ function buildAtomicVerifiedMouseClickScript({ expectedPid, targetWindowTitle, e
   const downFlag = button === 'right' ? '0x0008' : '0x0002';
   const upFlag = button === 'right' ? '0x0010' : '0x0004';
   return [
-    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; [StructLayout(LayoutKind.Sequential)] public struct NPOINT { public int X; public int Y; } [StructLayout(LayoutKind.Sequential)] public struct NRECT { public int Left; public int Top; public int Right; public int Bottom; } public class NovaMouseV2 { [DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern IntPtr WindowFromPoint(NPOINT pt); [DllImport(\"user32.dll\")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags); [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out NRECT lpRect); [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo); }' -ErrorAction SilentlyContinue;",
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; [StructLayout(LayoutKind.Sequential)] public struct NPOINT { public int X; public int Y; } [StructLayout(LayoutKind.Sequential)] public struct NRECT { public int Left; public int Top; public int Right; public int Bottom; } public class NovaMouseV3 { [DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr val); [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern IntPtr WindowFromPoint(NPOINT pt); [DllImport(\"user32.dll\")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags); [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out NRECT lpRect); [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out NPOINT lpPoint); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo); }' -ErrorAction SilentlyContinue;",
     'Add-Type -AssemblyName System.Windows.Forms;',
-    '$dpiOk = $false; try { $dpiOk = [NovaMouseV2]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}; if (-not $dpiOk) { try { $dpiOk = [NovaMouseV2]::SetProcessDPIAware() } catch {} };',
+    '$dpiOk = $false; try { $dpiOk = [NovaMouseV3]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}; if (-not $dpiOk) { try { $dpiOk = [NovaMouseV3]::SetProcessDPIAware() } catch {} };',
     '$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen;',
     `if (${x} -lt $vs.Left -or ${x} -ge $vs.Right -or ${y} -lt $vs.Top -or ${y} -ge $vs.Bottom) { Write-Error "BOUNDS_ABORT: Koordinat (${x},${y}) di luar VirtualScreen ($($vs.Left),$($vs.Top)..$($vs.Right),$($vs.Bottom))."; exit 5 }`,
-    '$fg = [NovaMouseV2]::GetForegroundWindow();',
-    '$sb = New-Object System.Text.StringBuilder 512; [void][NovaMouseV2]::GetWindowText($fg, $sb, 512); $title = $sb.ToString();',
-    '[uint32]$fgPid = 0; [void][NovaMouseV2]::GetWindowThreadProcessId($fg, [ref]$fgPid);',
+    '$fg = [NovaMouseV3]::GetForegroundWindow();',
+    '$sb = New-Object System.Text.StringBuilder 512; [void][NovaMouseV3]::GetWindowText($fg, $sb, 512); $title = $sb.ToString();',
+    '[uint32]$fgPid = 0; [void][NovaMouseV3]::GetWindowThreadProcessId($fg, [ref]$fgPid);',
     '$proc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue; $procName = if ($proc) { $proc.ProcessName } else { "" };',
     `$blocked = @(${blockedList});`,
     'if ($blocked -contains $procName.ToLowerInvariant()) { Write-Error "BLOCKED_PROCESS_ABORT: Proses $procName diblokir."; exit 6 }',
     `if ([int]$fgPid -ne ${expectedPid}) { Write-Error "TOCTOU_ABORT: Foreground PID berubah menjadi $fgPid (diharapkan ${expectedPid})."; exit 2 }`,
     `if (-not $title.ToLowerInvariant().Contains('${safeTitle}')) { Write-Error "TOCTOU_ABORT: Foreground window berubah menjadi '$title'."; exit 3 }`,
     safeProc ? `if ($procName.ToLowerInvariant() -ne '${safeProc}') { Write-Error "TOCTOU_ABORT: Proses berubah menjadi '$procName'."; exit 4 }` : '',
-    '$rect = New-Object NRECT; if (-not [NovaMouseV2]::GetWindowRect($fg, [ref]$rect)) { Write-Error "RECT_ABORT: Gagal membaca batas jendela target."; exit 7 }',
+    '$rect = New-Object NRECT; if (-not [NovaMouseV3]::GetWindowRect($fg, [ref]$rect)) { Write-Error "RECT_ABORT: Gagal membaca batas jendela target."; exit 7 }',
     `if (${x} -lt $rect.Left -or ${x} -gt $rect.Right -or ${y} -lt $rect.Top -or ${y} -gt $rect.Bottom) { Write-Error "WINDOW_BOUNDS_ABORT: Koordinat (${x},${y}) di luar jendela target ($($rect.Left),$($rect.Top)..$($rect.Right),$($rect.Bottom))."; exit 8 }`,
     `$pt = New-Object NPOINT; $pt.X = ${x}; $pt.Y = ${y};`,
-    '$hPt = [NovaMouseV2]::WindowFromPoint($pt); $hRoot = [NovaMouseV2]::GetAncestor($hPt, 2);',
-    '[uint32]$ptPid = 0; [void][NovaMouseV2]::GetWindowThreadProcessId($hRoot, [ref]$ptPid);',
+    '$hPt = [NovaMouseV3]::WindowFromPoint($pt); $hRoot = [NovaMouseV3]::GetAncestor($hPt, 2);',
+    '[uint32]$ptPid = 0; [void][NovaMouseV3]::GetWindowThreadProcessId($hRoot, [ref]$ptPid);',
     `if ($hRoot -ne $fg -or [int]$ptPid -ne ${expectedPid}) { Write-Error "WINDOW_UNDER_POINT_ABORT: Jendela di bawah (${x},${y}) adalah PID $ptPid (bukan target PID ${expectedPid})."; exit 9 }`,
-    `[void][NovaMouseV2]::SetCursorPos(${x}, ${y});`,
-    `[NovaMouseV2]::mouse_event(${downFlag}, 0, 0, 0, [UIntPtr]::Zero);`,
-    `[NovaMouseV2]::mouse_event(${upFlag}, 0, 0, 0, [UIntPtr]::Zero);`,
-    '$fgAfter = [NovaMouseV2]::GetForegroundWindow(); [uint32]$afterPid = 0; [void][NovaMouseV2]::GetWindowThreadProcessId($fgAfter, [ref]$afterPid);',
+    `$moved = [NovaMouseV3]::SetCursorPos(${x}, ${y});`,
+    'if (-not $moved) { Write-Error "CURSOR_MOVE_ABORT: SetCursorPos mengembalikan false — eksekusi klik dibatalkan."; exit 11 }',
+    '$curPt = New-Object NPOINT; $gotCur = [NovaMouseV3]::GetCursorPos([ref]$curPt);',
+    `if (-not $gotCur -or [Math]::Abs($curPt.X - ${x}) -gt 1 -or [Math]::Abs($curPt.Y - ${y}) -gt 1) { Write-Error "CURSOR_POS_ABORT: Posisi kursor aktual ($($curPt.X),$($curPt.Y)) tidak cocok dengan target (${x},${y}) — klik dibatalkan."; exit 12 }`,
+    `[NovaMouseV3]::mouse_event(${downFlag}, 0, 0, 0, [UIntPtr]::Zero);`,
+    `[NovaMouseV3]::mouse_event(${upFlag}, 0, 0, 0, [UIntPtr]::Zero);`,
+    '$fgAfter = [NovaMouseV3]::GetForegroundWindow(); [uint32]$afterPid = 0; [void][NovaMouseV3]::GetWindowThreadProcessId($fgAfter, [ref]$afterPid);',
     `if ([int]$afterPid -ne ${expectedPid}) { Write-Error "FOCUS_CHANGE_ABORT: Fokus berpindah ke PID $afterPid saat klik."; exit 10 }`,
-    `@{ pid = [int]$fgPid; pointPid = [int]$ptPid; title = $title; processName = $procName; x = ${x}; y = ${y}; dpiAware = $dpiOk; verifiedAtExecution = $true } | ConvertTo-Json -Compress`
+    `@{ pid = [int]$fgPid; pointPid = [int]$ptPid; title = $title; processName = $procName; x = ${x}; y = ${y}; actualX = $curPt.X; actualY = $curPt.Y; cursorMoved = $moved; dpiAware = $dpiOk; verifiedAtExecution = $true } | ConvertTo-Json -Compress`
   ].filter(Boolean).join(' ');
 }
 
@@ -495,10 +498,16 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
       button: norm.button
     });
     const rawExec = await execPsFn(atomicMousePs, { timeout: 6000, signal, registerChild });
-    // Fail-closed: MUST have valid JSON proof with verifiedAtExecution === true, matching PID & pointPid!
+    // Fail-closed: MUST have valid JSON proof with verifiedAtExecution === true, cursorMoved === true, matching PID & pointPid!
     const proof = parseExecutionProof(rawExec, norm.expectedPid, 'mouse_click');
     if (Number(proof.pointPid) !== norm.expectedPid) {
       throw new Error(`FAIL_CLOSED [mouse_click]: pointPid (${proof.pointPid}) tidak cocok dengan expectedPid (${norm.expectedPid}).`);
+    }
+    if (proof.cursorMoved !== true || !Number.isFinite(Number(proof.actualX)) || !Number.isFinite(Number(proof.actualY))) {
+      throw new Error('FAIL_CLOSED [mouse_click]: bukti SetCursorPos / GetCursorPos tidak valid.');
+    }
+    if (Math.abs(Number(proof.actualX) - norm.x) > 1 || Math.abs(Number(proof.actualY) - norm.y) > 1) {
+      throw new Error(`FAIL_CLOSED [mouse_click]: posisi kursor aktual (${proof.actualX},${proof.actualY}) melenceng dari target (${norm.x},${norm.y}).`);
     }
     if (typeof getForegroundFn === 'function') {
       await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });

@@ -761,6 +761,9 @@ async function runTests() {
     assert.match(ps, /WindowFromPoint/);
     assert.match(ps, /GetAncestor/);
     assert.match(ps, /BLOCKED_PROCESS_ABORT/);
+    assert.match(ps, /CURSOR_MOVE_ABORT/);
+    assert.match(ps, /CURSOR_POS_ABORT/);
+    assert.match(ps, /GetCursorPos/);
     assert.match(ps, /FOCUS_CHANGE_ABORT/);
   });
 
@@ -787,10 +790,18 @@ async function runTests() {
       }),
       /FAIL_CLOSED.*pointPid/
     );
-    // 4. mouse_click with complete valid proof -> PASS
+    // 4. mouse_click with missing cursorMoved / drifted actualX -> MUST FAIL CLOSED
+    await assert.rejects(
+      () => executePilotAction({ kind: 'mouse_click', x: 320, y: 240, button: 'left', targetWindowTitle: 'Notepad', expectedPid: 4321 }, pilotSec, {
+        getForegroundFn: goodFg,
+        execPsFn: async () => JSON.stringify({ pid: 4321, pointPid: 4321, title: 'Catatan - Notepad', cursorMoved: true, actualX: 500, actualY: 240, dpiAware: true, verifiedAtExecution: true })
+      }),
+      /FAIL_CLOSED.*posisi kursor/
+    );
+    // 5. mouse_click with complete valid proof -> PASS
     const okClick = await executePilotAction({ kind: 'mouse_click', x: 320, y: 240, button: 'left', targetWindowTitle: 'Notepad', expectedPid: 4321 }, pilotSec, {
       getForegroundFn: goodFg,
-      execPsFn: async () => JSON.stringify({ pid: 4321, pointPid: 4321, title: 'Catatan - Notepad', dpiAware: true, verifiedAtExecution: true })
+      execPsFn: async () => JSON.stringify({ pid: 4321, pointPid: 4321, title: 'Catatan - Notepad', cursorMoved: true, actualX: 320, actualY: 240, dpiAware: true, verifiedAtExecution: true })
     });
     assert.strictEqual(okClick.ok, true);
     assert.strictEqual(okClick.data.verifiedAtExecution, true);
