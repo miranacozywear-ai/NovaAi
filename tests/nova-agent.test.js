@@ -853,8 +853,10 @@ async function runTests() {
 
     const writeFile = detectChatAgentIntent('buat file catatan-harian.md');
     assert.strictEqual(writeFile.shouldUseAgent, true);
-    assert.strictEqual(writeFile.steps[0].tool, 'files.write');
-    assert.strictEqual(writeFile.steps[0].requiresApproval, true);
+    assert.strictEqual(writeFile.steps[0].tool, 'reasoning.synthesize');
+    assert.strictEqual(writeFile.steps[1].tool, 'files.write');
+    assert.strictEqual(writeFile.steps[1].contentFromPriorStep, true);
+    assert.strictEqual(writeFile.steps[1].requiresApproval, true);
 
     const openApp = detectChatAgentIntent('buka notepad dong');
     assert.strictEqual(openApp.shouldUseAgent, true);

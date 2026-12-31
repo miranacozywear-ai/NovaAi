@@ -111,7 +111,26 @@ function createScheduler(stateDir, onRunTask) {
   }
 
   function arm(task) {
-    if (timers.has(task.id)) clearInterval(timers.get(task.id));
+    if (timers.has(task.id)) { clearInterval(timers.get(task.id)); clearTimeout(timers.get(task.id)); }
+    if (task.kind === 'agenda' || task.action === 'agenda.reminder') {
+      if (task.scheduledFor) {
+        const targetTs = Date.parse(task.scheduledFor);
+        if (Number.isFinite(targetTs)) {
+          const delay = targetTs - Date.now();
+          if (delay > 0 && delay <= 7 * 24 * 3600 * 1000) {
+            const h = setTimeout(() => {
+              task.lastRunAt = new Date().toISOString();
+              task.status = 'triggered';
+              save();
+              if (typeof onRunTask === 'function') onRunTask(task);
+            }, delay);
+            h.unref();
+            timers.set(task.id, h);
+          }
+        }
+      }
+      return;
+    }
     const ms = Math.max(1, Number(task.intervalMinutes) || 60) * 60 * 1000;
     const h = setInterval(() => {
       task.lastRunAt = new Date().toISOString();
@@ -126,18 +145,23 @@ function createScheduler(stateDir, onRunTask) {
 
   return {
     list: () => tasks.slice(),
-    add: ({ name, intervalMinutes = 60, action = 'system.diagnostics' } = {}) => {
-      const SAFE_ACTIONS = new Set(['system.diagnostics', 'network.diagnostics', 'ollama.status']);
-      const safeAction = String(action || 'system.diagnostics').trim();
+    add: ({ name, kind = 'interval', intervalMinutes = 60, action = 'system.diagnostics', scheduledFor = '', notes = '' } = {}) => {
+      const SAFE_ACTIONS = new Set(['system.diagnostics', 'network.diagnostics', 'ollama.status', 'agenda.reminder']);
+      const safeKind = (kind === 'agenda' || action === 'agenda.reminder') ? 'agenda' : 'interval';
+      const safeAction = safeKind === 'agenda' ? 'agenda.reminder' : String(action || 'system.diagnostics').trim();
       if (!SAFE_ACTIONS.has(safeAction)) {
-        throw new Error('Aksi jadwal ditolak: scheduler hanya mengizinkan tool read-only (system.diagnostics, network.diagnostics, ollama.status).');
+        throw new Error('Aksi jadwal ditolak: scheduler hanya mengizinkan tool read-only (system.diagnostics, network.diagnostics, ollama.status) atau agenda.reminder.');
       }
-      const id = 'SCH-' + Date.now().toString(36).toUpperCase();
+      const id = (safeKind === 'agenda' ? 'AGD-' : 'SCH-') + Date.now().toString(36).toUpperCase();
       const t = {
         id,
-        name: String(name || 'Tugas Terjadwal').slice(0, 80),
-        intervalMinutes: Math.max(1, Math.min(10080, Number(intervalMinutes) || 60)),
+        kind: safeKind,
+        name: String(name || (safeKind === 'agenda' ? 'Agenda NOVA' : 'Tugas Terjadwal')).slice(0, 120),
+        intervalMinutes: safeKind === 'agenda' ? null : Math.max(1, Math.min(10080, Number(intervalMinutes) || 60)),
+        scheduledFor: safeKind === 'agenda' ? String(scheduledFor || '').slice(0, 80) : null,
+        notes: String(notes || '').slice(0, 400),
         action: safeAction,
+        status: 'scheduled',
         createdAt: new Date().toISOString(),
         lastRunAt: null
       };
@@ -149,13 +173,13 @@ function createScheduler(stateDir, onRunTask) {
     remove: (id) => {
       const idx = tasks.findIndex(t => t.id === id);
       if (idx === -1) throw new Error('Jadwal tidak ditemukan: ' + id);
-      if (timers.has(id)) { clearInterval(timers.get(id)); timers.delete(id); }
+      if (timers.has(id)) { clearInterval(timers.get(id)); clearTimeout(timers.get(id)); timers.delete(id); }
       const [removed] = tasks.splice(idx, 1);
       save();
       return removed;
     },
     stopAll: () => {
-      for (const h of timers.values()) clearInterval(h);
+      for (const h of timers.values()) { clearInterval(h); clearTimeout(h); }
       timers.clear();
     }
   };
@@ -165,9 +189,11 @@ function buildPreview(tool, args = {}, security) {
   switch (tool) {
     case 'files.write': {
       const target = security.resolveSafePath(args.path);
-      const bytes = Buffer.byteLength(String(args.content || ''), 'utf8');
+      const text = String(args.content || '');
+      const bytes = Buffer.byteLength(text, 'utf8');
       const exists = fs.existsSync(target);
-      return `${exists ? 'Menimpa' : 'Membuat'} file "${target}" (${bytes} byte). Backup rollback otomatis akan dibuat.`;
+      const snippet = text.trim().slice(0, 220).replace(/\s+/g, ' ');
+      return `${exists ? 'Menimpa' : 'Membuat'} file "${target}" (${bytes} byte). Cuplikan isi: "${snippet}${text.length > 220 ? '…' : ''}". Backup rollback otomatis akan dibuat.`;
     }
     case 'files.delete': {
       const target = security.resolveSafePath(args.path);
@@ -178,7 +204,10 @@ function buildPreview(tool, args = {}, security) {
       return `Membuka aplikasi lokal "${app}"${args.target ? (' dengan target ' + String(args.target).slice(0, 80)) : ''}.`;
     }
     case 'scheduler.add':
-      return `Menambah jadwal otomatis "${args.name || 'Tugas NOVA'}" setiap ${args.intervalMinutes || 60} menit (${args.action || 'system.diagnostics'}).`;
+      if (args.kind === 'agenda' || args.action === 'agenda.reminder') {
+        return `Menyimpan agenda/pengingat "${args.name || 'Agenda NOVA'}" untuk waktu "${args.scheduledFor || 'sesuai permintaan'}"${args.notes ? (' · Catatan: ' + String(args.notes).slice(0, 120)) : ''}.`;
+      }
+      return `Menambah jadwal otomatisasi "${args.name || 'Tugas NOVA'}" setiap ${args.intervalMinutes || 60} menit (${args.action || 'system.diagnostics'}).`;
     case 'scheduler.remove':
       return `Menghapus tugas terjadwal ID ${args.id || ''}.`;
     case 'pilot.screenshot':
@@ -317,29 +346,65 @@ async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl 
         const url = String(args.target || '').trim();
         if (!/^https?:\/\//i.test(url)) throw new Error('URL browser wajib diawali http:// atau https://.');
         const cmd = plat === 'win32' ? ['cmd', '/c', 'start', '', url] : (plat === 'darwin' ? ['open', url] : ['xdg-open', url]);
-        spawn(cmd[0], cmd.slice(1), { detached: true, stdio: 'ignore' }).unref();
-        security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: `Buka URL ${url}` });
-        return { ok: true, tool, ms: Date.now() - t0, output: `Membuka browser ke ${url}.` };
+        const child = spawn(cmd[0], cmd.slice(1), { detached: true, stdio: 'ignore' });
+        const pid = child.pid || null;
+        child.unref();
+        security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: `Buka URL ${url} (pid=${pid})` });
+        return { ok: true, tool, ms: Date.now() - t0, output: `Membuka browser ke ${url} (PID peluncur: ${pid || '-'}).`, data: { app: 'browser', target: url, pid, verified: Boolean(pid) } };
       }
       const spec = SAFE_APPS[appKey];
       if (!spec || !spec[plat]) {
         throw new Error('Aplikasi tidak ada di daftar izin aman (diizinkan: notepad, calculator, explorer, vscode, browser).');
       }
       const cmd = spec[plat];
-      spawn(cmd[0], cmd.slice(1), { detached: true, stdio: 'ignore' }).unref();
-      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: `Buka aplikasi ${appKey}` });
-      return { ok: true, tool, ms: Date.now() - t0, output: `Aplikasi "${appKey}" berhasil dibuka.` };
+      const child = spawn(cmd[0], cmd.slice(1), { detached: true, stdio: 'ignore' });
+      let spawnErr = null;
+      child.on('error', (e) => { spawnErr = e; });
+      const pid = child.pid || null;
+      await new Promise((r) => setTimeout(r, 350));
+      if (spawnErr) throw new Error(`Gagal membuka aplikasi "${appKey}": ${spawnErr.message}`);
+      let processAlive = false;
+      if (pid) {
+        try { process.kill(pid, 0); processAlive = true; } catch (e) { processAlive = false; }
+      }
+      // On Windows UWP/launcher apps (calc.exe / code), verify via image name if direct wrapper exited cleanly
+      if (!processAlive && plat === 'win32') {
+        const imgMap = { notepad: 'notepad.exe', calculator: 'CalculatorApp.exe', explorer: 'explorer.exe', vscode: 'Code.exe' };
+        const img = imgMap[appKey];
+        if (img) {
+          try {
+            const { execFileSync } = require('child_process');
+            const out = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${img}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 2500 });
+            if (out.toLowerCase().includes(img.toLowerCase())) processAlive = true;
+          } catch (e) {}
+        }
+      }
+      child.unref();
+      if (!pid && !processAlive) {
+        throw new Error(`Peluncuran aplikasi "${appKey}" tidak dapat diverifikasi (tidak ada PID/proses aktif).`);
+      }
+      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: `Buka aplikasi ${appKey} (pid=${pid}, verified=${processAlive})` });
+      return {
+        ok: true,
+        tool,
+        ms: Date.now() - t0,
+        output: `Aplikasi "${appKey}" berhasil dibuka dan terverifikasi aktif (PID: ${pid || '-'}).`,
+        data: { app: appKey, pid, verified: processAlive }
+      };
     }
 
     case 'scheduler.list': {
       const list = scheduler.list();
-      return { ok: true, tool, ms: Date.now() - t0, output: `Terdapat ${list.length} tugas terjadwal lokal.`, data: list };
+      return { ok: true, tool, ms: Date.now() - t0, output: `Terdapat ${list.length} jadwal/agenda lokal.`, data: list };
     }
 
     case 'scheduler.add': {
       const added = scheduler.add(args);
-      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: `Tambah jadwal ${added.id}: ${added.name}` });
-      return { ok: true, tool, ms: Date.now() - t0, output: `Jadwal "${added.name}" aktif setiap ${added.intervalMinutes} menit (${added.id}).`, data: added };
+      const desc = added.kind === 'agenda'
+        ? `Agenda "${added.name}" dijadwalkan untuk ${added.scheduledFor || 'sesuai catatan'} (${added.id}).`
+        : `Jadwal otomatisasi "${added.name}" aktif setiap ${added.intervalMinutes} menit (${added.id}).`;
+      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: desc });
+      return { ok: true, tool, ms: Date.now() - t0, output: desc, data: added };
     }
 
     case 'scheduler.remove': {

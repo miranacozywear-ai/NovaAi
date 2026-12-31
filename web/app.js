@@ -2486,10 +2486,28 @@
     }
   }
 
+  function getRecentChatHistoryForAgent(maxTurns=8){
+    const out=[];
+    const root=$('messages');
+    if(!root)return out;
+    const kids=Array.from(root.children);
+    for(const el of kids){
+      if(el.classList.contains('user-msg')){
+        const txt=String(el.innerText||'').trim();
+        if(txt)out.push({role:'user',text:txt.slice(0,500)});
+      }else{
+        const txt=String(el.innerText||'').trim();
+        if(txt)out.push({role:'assistant',text:txt.slice(0,900)});
+      }
+    }
+    return out.slice(-maxTurns);
+  }
+
   async function runMainChatAgentFlow(q,origReq){
     const bridge=window.NOVA_AGENT_BRIDGE;
     if(!bridge||typeof bridge.detectIntent!=='function')return false;
-    const intent=bridge.detectIntent(q);
+    const conversationHistory=getRecentChatHistoryForAgent(8);
+    const intent=bridge.detectIntent(q,conversationHistory);
     if(!intent||!intent.shouldUseAgent)return false;
 
     add($('messages'),'div',undefined,'user-msg').append(node('div',q));
@@ -2497,12 +2515,13 @@
     $('question').value='';resize();
     const {response}=assistant();
     response.dataset.novaAgentTurn='1';
-    const progressEl=add(response,'p','NOVA Agent · Mendeteksi niat & menjalankan tool nyata…','hint');
+    const progressEl=add(response,'p','NOVA Agent · Memahami konteks & menjalankan alur kerja nyata…','hint');
     busy(true);
     scrollBottom();
 
     try{
       const turn=await bridge.runMainChatTurn(q,{
+        conversationHistory,
         onProgress:step=>{
           progressEl.textContent='NOVA Agent · Menjalankan '+step.tool+' ('+step.title+')…';
         }
@@ -2519,7 +2538,9 @@
         sp.style.cssText='font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;border:1px solid var(--border-strong);background:'+(ok===true?'var(--ok-bg)':ok===false?'var(--zero-bg)':'var(--warn-bg)')+';color:'+(ok===true?'var(--ok-ink)':ok===false?'var(--zero-ink)':'var(--warn-ink)')+';';
         return sp;
       };
-      if(turn.companionMissing){
+      if(turn.needsClarification){
+        traceBar.append(makePill('Klarifikasi Diperlukan','pending'));
+      }else if(turn.companionMissing){
         traceBar.append(makePill('Desktop Companion: Terputus',false));
       }else if(turn.blockedByEmergencyStop){
         traceBar.append(makePill('Emergency Stop: Aktif',false));
@@ -2556,6 +2577,13 @@
           const p=document.createElement('div');
           p.style.cssText='font-size:12.5px;color:var(--ink-2);margin-bottom:6px;';
           p.textContent=step.preview;
+          card.append(h,p);
+          if(step.tool==='files.write'&&step.args&&step.args.content){
+            const pre=document.createElement('pre');
+            pre.style.cssText='max-height:160px;overflow:auto;background:var(--surface-solid);border:1px solid var(--border-strong);border-radius:8px;padding:8px 10px;font-size:11.5px;white-space:pre-wrap;margin:6px 0 8px;';
+            pre.textContent=String(step.args.content).slice(0,1500);
+            card.append(pre);
+          }
           const rb=document.createElement('div');
           rb.style.cssText='font-size:11.5px;color:var(--muted);margin-bottom:10px;';
           rb.textContent='Risiko: '+step.riskLevel+' · '+step.rollbackStrategy;
@@ -2589,13 +2617,13 @@
             add(card,'p','Eksekusi '+step.tool+' dibatalkan oleh pengguna.','hint');
             saveThread();
           },'ghost');
-          card.append(h,p,rb,row);
+          card.append(rb,row);
           response.append(card);
         });
       }
 
       if((voiceCallActive||autoSpeakEnabled)&&typeof speak==='function'){
-        const spoken=String(turn.summary||'').replace(/[*`#✅❌⚠️🔐⛔]/g,'').replace(/\s+/g,' ').trim().slice(0,260);
+        const spoken=String(turn.summary||'').replace(/[*`#✅❌⚠️🔐⛔❓]/g,'').replace(/\s+/g,' ').trim().slice(0,260);
         if(spoken)try{speak(spoken);}catch(e){}
       }
     }catch(err){
@@ -2618,7 +2646,7 @@
       if(s.attachmentContext!==req.attachment)s.fileRef353='';
       sendSource353(req,q,previous);return;
     }
-    if(!req.action&&window.NOVA_AGENT_BRIDGE&&window.NOVA_AGENT_BRIDGE.detectIntent(q)?.shouldUseAgent){
+    if(!req.action&&window.NOVA_AGENT_BRIDGE&&window.NOVA_AGENT_BRIDGE.detectIntent(q,getRecentChatHistoryForAgent(8))?.shouldUseAgent){
       runMainChatAgentFlow(q,req);
       return;
     }
