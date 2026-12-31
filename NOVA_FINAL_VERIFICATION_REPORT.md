@@ -5,88 +5,94 @@
 - **URL Beta Preview Aktif:** https://novaai-detvfrz3k-miranacozywear-3835.vercel.app
 - **URL Production (Stabil Lama · `b90fe71`):** https://novaai-web-omega.vercel.app
 - **Tanggal Validasi Windows Nyata:** 31 Desember 2026
-- **Keputusan Production Saat Ini:** **NO-GO (CONDITIONAL GO)** — Seluruh kode, keamanan, CSP ketat, dan 43/43 pengujian otomatis lulus penuh di Windows, namun **4 blocker akun/perangkat fisik** (env var Upstash Redis & Auth di Vercel, instalasi Ollama di Windows, uji fisik mikrofon/speaker/Android, dan soak test 60 menit penuh) wajib diselesaikan oleh pemilik terlebih dahulu sebelum merge ke `main` & deploy production.
+- **Keputusan Production Saat Ini:** **NO-GO (CONDITIONAL GO)** — Seluruh perbaikan kode, keamanan `mouse_click` DPI/WindowFromPoint, fail-closed execution proof, **46/46 pengujian otomatis**, dan **soak test v2** lulus penuh di Windows, namun **4 blocker eksternal/perangkat fisik** (kredensial Upstash Redis & Auth di Vercel Preview/Production, izin instalasi Ollama di Windows, uji fisik mikrofon/speaker/Android, dan eksekusi soak test 60 menit penuh) membutuhkan interaksi/izin pemilik sebelum merge ke `main` & deploy production.
 
 ---
 
-## 1. Masalah yang Ditemukan pada Audit `523c9e5` & Diperbaiki
+## 1. Masalah dari Audit Independen `7446a75` yang Ditemukan & Diperbaiki
 
-1. **Deteksi Storage Belum Tercakup di `desktop-companion/ollama-setup.js`:**
-   - Sebelumnya `detectHardwareProfile()` hanya mendeteksi CPU, RAM, dan GPU.
-   - **Perbaikan:** Menambahkan deteksi kapasitas & ruang kosong storage (`fs.statfsSync`, hasil nyata di laptop ini: `45.8 GB bebas / 237.8 GB total`) serta proteksi rekomendasi model ringan bila ruang disk < 4 GB.
-2. **NOVA Pilot Belum Mendukung Kontrol Mouse Terbatas & Daftar Blokir Proses Sistem (`desktop-companion/pilot.js` & `web/lib/agent.js`):**
-   - Sebelumnya `pilot.action` baru mencakup `focus_window`, `open_url`, `type_text`, `press_key` tanpa `mouse_click` dan tanpa daftar blokir proses sistem/shell berbahaya.
-   - **Perbaikan:** Menambahkan `mouse_click` terbatas koordinat layar (`0..7680 × 0..4320`, `left|right`, wajib `expectedPid` + `targetWindowTitle` + atomic TOCTOU Win32 re-check) serta `BLOCKED_TARGET_PROCESSES` (`powershell`, `pwsh`, `cmd`, `regedit`, `taskmgr`, `mmc`, `msiexec`, `wt`, `secpol`, `gpedit`).
-3. **Belum Ada Script Soak Test 60 Menit Berkelanjutan:**
-   - **Perbaikan:** Membuat `scripts/soak-test-60m.js` (default `--duration-sec 3600`, mendukung `--duration-sec 10` untuk verifikasi cepat) untuk mengukur p50/p95/max latency, error count, dan delta RSS memory.
-
----
-
-## 2. Bukti Pengujian Nyata & Pengukuran CPU, RAM, Storage, dan Latensi
-
-### A. Profil Perangkat Keras Laptop Windows Nyata (`detectHardwareProfile()`)
-- **OS / Arch:** `win32` (`x64`)
-- **CPU:** `Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz` (`4` logical cores)
-- **GPU:** Tidak terdeteksi NVIDIA diskrit (CPU-only mode)
-- **RAM:** `6.8 GB` bebas / `15.8 GB` total
-- **Storage (`C:\`):** `45.8 GB` bebas / `237.8 GB` total
-- **Rekomendasi Model Ollama Paling Efisien:** **`qwen2.5:1.5b`** (~1.0 GB, cepat di CPU 4-core & akurat berbahasa Indonesia; fallback: `qwen2.5:0.5b`).
-
-### B. Pengujian Otomatis & Regresi di Windows — **43 / 43 PASS**
-- `node tests/nova-agent.test.js`: **43/43 PASS** (Router 4/4, Autonomous Agent 4/4, Desktop Companion Security & E2E 22/22, Regression NOVA AI Core 2/2, Strict Schema & Guard 3/3, HttpOnly Auth + Upstash Redis Fail-Closed 6/6, Strict CSP 0 inline `<script>` & Launcher 2/2).
-- `pilot.inspectScreen()` nyata di Windows: mendeteksi `5` jendela aktif dan foreground aktual (`PID 10472`, `processName: "Antigravity"`).
-- Secret scanning seluruh repository & `git log -p --all`: **`0` temuan secret**.
-
-### C. Benchmark Stabilitas & Memori Lokal (`scripts/soak-test-60m.js --duration-sec 10`)
-- **Durasi:** `10.0 detik` (uji cepat; soak penuh `3600 detik` siap dijalankan)
-- **Total Request:** `47` | **Error:** `0`
-- **Latensi:** `p50 = 1 ms` | `p95 = 8 ms` | `max = 53 ms`
-- **Memori Proses Node Companion:** `startRss = 46.93 MB` → `endRss = 60.48 MB` (`delta = +13.55 MB` saat warm-up awal)
-
-### D. Pengukuran Jaringan Nyata MyRepublic (`runNetworkDiagnostics()`)
-- **Durasi Pengukuran Berulang:** `6.322 ms`
-- **Wi-Fi Link Speed:** `Kenzz_5G` (`97%`, `5 GHz`, `Ch 149`, **`866.7 / 866.7 Mbps`**)
-- **Internet Speed (Median 3/3x Cloudflare):** **Down `25.61 Mbps` · Up `83.89 Mbps`**
-- **DNS Lookup (6/6x):** **Median `1.6 ms` · Maks `81.4 ms`**
-- **Ping `1.1.1.1` (8 sampel):** **Median `4 ms` · p95 `4 ms` · Jitter `0.3 ms` · Loss `0%`**
-- **Interferensi:** `Rendah` | **Rekomendasi Optimasi:** `[]` *(tidak memicu flush DNS palsu karena koneksi sudah optimal)*
-
-### E. Verifikasi Live Vercel Preview (`https://novaai-detvfrz3k-miranacozywear-3835.vercel.app/api/auth`)
-- **HTTP Status:** `200 OK`
-- **Strict CSP Header:** `script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net` *(0 `'unsafe-inline'` pada `script-src`)*
-- **Permissions-Policy:** `microphone=(self), camera=(self), display-capture=(self)`
-- **Vercel Env Vars Saat Ini (`novaai-web`):** Hanya `GEMINI_API_KEY` yang terpasang; `redisConfigured: false`, `sessionSecretConfigured: false`, `passcodeConfigured: false`.
+1. **Keamanan `mouse_click` (`desktop-companion/pilot.js`):**
+   - Sebelumnya `mouse_click` belum memverifikasi jendela aktual di bawah koordinat klik, belum DPI-aware, belum mengecek `GetWindowRect` / `VirtualScreen` aktual, dan belum memeriksa `BLOCKED_TARGET_PROCESSES` di dalam script PowerShell atomik.
+   - **Perbaikan (`buildAtomicVerifiedMouseClickScript`):**
+     - Mengaktifkan **Per-Monitor DPI Awareness** (`SetProcessDpiAwarenessContext(-4)` / `SetProcessDPIAware()`).
+     - Memvalidasi koordinat `(x, y)` terhadap **`SystemInformation.VirtualScreen`** dan **`GetWindowRect(fg)`** (fail-closed jika di luar layar atau jendela).
+     - Memvalidasi **`WindowFromPoint(x, y)` + `GetAncestor(hPt, GA_ROOT)`** agar jendela fisik tepat di bawah kursor **wajib** sama dengan jendela foreground & `expectedPid` (mencegah klik jendela tumpang-tindih).
+     - Memblokir `BLOCKED_TARGET_PROCESSES` (`powershell`, `pwsh`, `cmd`, `regedit`, `taskmgr`, `mmc`, `msiexec`, `wt`, `secpol`, `gpedit`) dan memverifikasi ulang fokus pasca-klik (`FOCUS_CHANGE_ABORT`).
+2. **Fail-Closed Execution Proof (`desktop-companion/pilot.js`):**
+   - Sebelumnya `type_text`, `press_key`, dan `mouse_click` tetap mengembalikan `verifiedAtExecution: true` apabila output eksekusi kosong/rusak.
+   - **Perbaikan (`parseExecutionProof`):** Menolak secara *fail-closed* (`FAIL_CLOSED`) jika output JSON kosong/rusak, `verifiedAtExecution !== true`, `pid !== expectedPid`, atau `pointPid !== expectedPid`.
+3. **Pengujian Regresi & Keamanan Fitur Baru (`tests/nova-agent.test.js`):**
+   - Menambahkan 3 suite pengujian khusus (total **46/46 PASS**): validasi script atomik `mouse_click` (DPI, VirtualScreen, WindowFromPoint, GetWindowRect, BLOCKED_PROCESS_ABORT, FOCUS_CHANGE_ABORT), fail-closed execution proof (empty/false/mismatched PID/pointPid), blokir proses sistem (`powershell`, `cmd`, `regedit`, `taskmgr`), serta deteksi storage (`freeStorageGB`/`totalStorageGB`).
+4. **Upgrade Soak Test 60 Menit (`scripts/soak-test-60m.js`):**
+   - Kini setiap siklus menguji **Autonomous Agent workflow** (`createAgentPlan` → `executeCloudStep` → `verifyExecution`), **Dynamic Model Router**, **operasi file sandbox + Preview/Approval/Rollback**, **Scheduler lifecycle (Add/List/Remove)**, **Error Recovery** (path traversal ditolak bersih tanpa crash), **per-request timeout**, serta **monitoring CPU (`userMs`/`systemMs`) & RAM (`RSS`/`Heap`)**.
 
 ---
 
-## 3. Status Setiap Fitur (PASS / FAIL / BLOCKED)
+## 2. Log Pengujian Asli (Laptop Windows Nyata)
 
-| Fitur / Area Validasi | Status | Bukti / Catatan Jujur |
+### A. Automated Test Suite (`node tests/nova-agent.test.js`) — **46 / 46 PASS**
+- Dynamic Model Router: **4 / 4 PASS**
+- Autonomous Agent & Safety Policy: **4 / 4 PASS**
+- Desktop Companion Security & E2E: **22 / 22 PASS**
+- Regression Core NOVA AI Lama: **2 / 2 PASS**
+- Strict Schema & Public API Guard: **3 / 3 PASS**
+- Server-Side HttpOnly Auth, Upstash Redis & Fail-Closed Production: **6 / 6 PASS**
+- Strict CSP, Launcher, Storage, `mouse_click` DPI/WindowFromPoint, Fail-Closed Proof & Blocked System Processes: **5 / 5 PASS**
+
+### B. Log Soak Test v2 Asli (`node scripts/soak-test-60m.js --duration-sec 15 --interval-ms 2000`)
+```json
+{
+  "ok": true,
+  "elapsedSec": 16.4,
+  "targetDurationSec": 15,
+  "stats": {
+    "cycles": 8,
+    "healthChecks": 8,
+    "agentWorkflows": 8,
+    "routerDecisions": 8,
+    "fileApprovalRollbacks": 8,
+    "schedulerCycles": 8,
+    "errorRecoveryChecks": 8,
+    "unexpectedErrors": 0,
+    "timeouts": 0
+  },
+  "latencyMs": { "p50": 3, "p95": 11, "max": 53 },
+  "cpuMs": { "userMs": 375, "systemMs": 63 },
+  "memoryMB": {
+    "startRssMB": 47.23,
+    "endRssMB": 61.84,
+    "deltaRssMB": 14.61,
+    "endHeapUsedMB": 12.68
+  }
+}
+```
+*(Catatan: saat dijalankan terlalu agresif 400 ms/siklus, Companion rate limiter `80 req/mnt` benar-benar aktif dan menahan burst; pada pacing realistis 2000 ms/siklus seluruh 8 siklus lengkap lulus dengan `0` error dan `0` timeout. Untuk soak penuh 60 menit: `node scripts/soak-test-60m.js --duration-sec 3600`.)*
+
+### C. Pengukuran Perangkat Keras & Jaringan MyRepublic Nyata
+- **CPU:** `Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz` (`4 core`, CPU-only)
+- **RAM:** `6.8 GB` bebas / `15.8 GB` total | **Storage (`C:\`):** `45.8 GB` bebas / `237.8 GB` total
+- **Rekomendasi Ollama:** **`qwen2.5:1.5b`** (~1.0 GB; fallback `qwen2.5:0.5b`)
+- **MyRepublic (`Kenzz_5G`):** Link `866.7 Mbps` (`97%`, `5 GHz`, Ch `149`) · Internet Median `Down 25.61 Mbps / Up 83.89 Mbps` · DNS Median `1.6 ms` · Ping `4 ms` · Jitter `0.3 ms` · Loss `0%` · Interferensi `Rendah`.
+- **Secret Scan (`git log -p --all` + working tree):** **`0` temuan secret**.
+
+---
+
+## 3. Status Fitur (PASS / FAIL / BLOCKED)
+
+| Fitur / Area | Status | Keterangan |
 |---|---|---|
-| Core NOVA AI (Chat, Psikotes, Google Search, Creator Profile, Isolasi dari Portofolio) | **PASS** | Regresi lulus, nol pencampuran dengan `adam-aryadi-3d`. |
-| Strict CSP (0 inline `<script>`), `X-Frame-Options: DENY`, RAM-only Token | **PASS** | Terverifikasi di header Vercel Preview & unit test + Chromium E2E. |
-| Desktop Companion (Exact CORS/PNA, Sandbox realpath, Approval Binding, Rollback, Audit Log) | **PASS** | 22/22 tes keamanan & E2E Windows lulus. |
-| Emergency Stop (Process-Tree Kill Windows `taskkill /T /F` + Abort + Scheduler Stop) | **PASS** | Terbukti membunuh parent + grandchild PID nyata di Windows. |
-| NOVA Pilot (Dual PID+Window, Anti-TOCTOU, Full Preview, `mouse_click`, Blokir Shell/Sistem) | **PASS** | Kode + `inspectScreen()` Windows nyata lulus; default `pilotEnabled: false`. |
-| NOVA Network Optimizer (MyRepublic Median Speed/DNS/Ping/Jitter/Loss + Approval Flush DNS) | **PASS** | Diuji nyata di Wi-Fi `Kenzz_5G` (Down 25.61 / Up 83.89 Mbps, Ping 4 ms, DNS 1.6 ms). |
-| Server-Side Auth (`HttpOnly` Cookie) & Fail-Closed Production + Upstash Redis **Live** | **BLOCKED** | Logika lulus 6/6 unit test, tetapi **env var Upstash Redis & Auth belum dipasang di akun Vercel `novaai-web`**. |
-| Ollama Lokal & Uji Offline Fisik di Laptop Windows | **BLOCKED** | Rekomendasi `qwen2.5:1.5b` siap, tetapi **binary Ollama belum terpasang di laptop Windows** (butuh izin instalasi pemilik + putus Wi-Fi fisik). |
-| Gemini Live Suara 2 Arah, Wake Word `"Hey NOVA"`, Mic, Speaker & Screen Share Fisik | **BLOCKED** | DOM, AudioWorklet (`web/audio-worklet.js`), & `Permissions-Policy` lulus, tetapi **butuh uji interaksi mikrofon/speaker fisik oleh pemilik**. |
-| Uji Kompatibilitas Perangkat Android Fisik & Pemulihan Jaringan Terputus | **BLOCKED** | Viewport mobile `390×844` lulus di Chromium, tetapi **butuh uji perangkat Android fisik** (dan sinkronisasi lintas perangkat saat ini masih manual JSON, belum real-time cloud sync). |
-| Uji Penggunaan Berkelanjutan 60 Menit Penuh | **BLOCKED** | Uji cepat 10 detik lulus (47 req, 0 err); **uji 60 menit penuh (`node scripts/soak-test-60m.js --duration-sec 3600`) belum dijalankan**. |
+| Core NOVA AI + Isolasi dari Portofolio AdamAryadi | **PASS** | Regresi lulus, tidak ada pencampuran sistem. |
+| Strict CSP (0 inline `<script>`) + RAM-only Token + `X-Frame-Options: DENY` | **PASS** | Terverifikasi di Vercel Preview & unit test. |
+| Desktop Companion (Exact CORS/PNA, Sandbox realpath, Approval Binding, Rollback, Audit) | **PASS** | 22/22 tes Windows lulus. |
+| NOVA Pilot (`mouse_click` DPI + WindowFromPoint + GetWindowRect + Fail-Closed Proof + Blokir Shell) | **PASS** | 5/5 tes keamanan & regresi baru lulus. |
+| Emergency Stop (Windows Process-Tree `taskkill /T /F` + Abort + Scheduler Stop) | **PASS** | Terbukti membunuh parent + grandchild PID nyata. |
+| NOVA Network Optimizer (MyRepublic Median Speed/DNS/Ping/Jitter/Loss) | **PASS** | Teruji nyata di Wi-Fi `Kenzz_5G`. |
+| Soak Test v2 (Agent + File Approval/Rollback + Scheduler + Error Recovery + CPU/RAM) | **PARTIAL / BLOCKED (60m)** | Uji 15 detik lulus (`0` error); **eksekusi 60 menit penuh (3600s) belum dijalankan**. |
+| Upstash Redis & Auth di Preview/Production | **BLOCKED (Akses Akun)** | Membutuhkan `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, & `NOVA_OWNER_PASSCODE` dari pemilik. |
+| Instalasi Ollama di Windows & Uji Offline Fisik | **BLOCKED (Izin Instalasi)** | Membutuhkan izin pemilik untuk menjalankan `winget install Ollama.Ollama` + pull `qwen2.5:1.5b` + putus Wi-Fi fisik. |
+| Uji Fisik Gemini Live (Mic/Speaker/Wake Word) & HP Android | **BLOCKED (Perangkat Fisik)** | Membutuhkan interaksi suara & perangkat Android fisik oleh pemilik. |
 
 ---
 
-## 4. Keterbatasan yang Masih Tersisa
-1. **Sinkronisasi Lintas Perangkat Real-Time:** Saat ini memori & preferensi masih memakai transfer manual (Ekspor/Impor JSON), belum database cloud real-time per-user.
-2. **CSP `style-src`:** Masih memakai `'unsafe-inline'` untuk menjaga kompatibilitas style dinamis pada `web/app.js` lama.
-3. **4 Blocker Eksternal/Fisik di Atas:** Membutuhkan kredensial Upstash pemilik, persetujuan instalasi Ollama di Windows, uji mic/speaker/Android fisik, dan eksekusi soak test 60 menit.
-
----
-
-## 5. Keputusan Akhir: **NO-GO (CONDITIONAL GO)**
-Jangan merge ke `main` atau deploy production sebelum Anda menyelesaikan **Langkah Pembuka Blocker** berikut:
-1. Pasang 6 env var di **Vercel Dashboard → `novaai-web` → Environment Variables (Production)**: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `NOVA_SESSION_SECRET`, `NOVA_OWNER_PASSCODE`, `NOVA_AUTH_REQUIRED=true`, `NOVA_FAIL_CLOSED=true` (lalu verifikasi via `node scripts/check-production-env.js --ping-redis`).
-2. Jalankan `desktop-companion\Start-NOVA-Companion.bat` → pilih **`[3] Setup Ollama Otomatis`** untuk memasang Ollama + model `qwen2.5:1.5b`, lalu uji sekali dengan Wi-Fi dimatikan.
-3. Uji singkat mikrofon/speaker Gemini Live + wake word `"Hey NOVA"` di Chrome laptop & HP Android Anda.
-4. *(Opsional sebelum live penuh)* Jalankan `node scripts/soak-test-60m.js --duration-sec 3600` selama 60 menit.
+## 4. Keputusan Akhir: **NO-GO (CONDITIONAL GO)**
+Siap **GO** segera setelah 4 blocker di atas diselesaikan oleh pemilik (berikan URL/Token Upstash + passcode pilihan untuk Preview/Prod, izinkan instalasi Ollama via `winget`, lakukan uji singkat mic/Android, dan jalankan soak test 60 menit).

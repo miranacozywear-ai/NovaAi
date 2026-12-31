@@ -729,10 +729,12 @@ async function runTests() {
     assert.ok(cfHeaders.includes(csp), 'web/_headers CSP must match web/vercel.json');
   });
 
-  await test('Hardware-aware Ollama setup module & daily workflow deterministic planner work cleanly', async () => {
+  await test('Hardware-aware Ollama setup module (including storage) & daily workflow deterministic planner work cleanly', async () => {
     const { detectHardwareProfile } = require('../desktop-companion/ollama-setup');
     const hw = detectHardwareProfile();
     assert.ok(hw.totalMemGB > 0 && hw.cpuCores >= 1);
+    assert.ok(typeof hw.freeStorageGB === 'number' && hw.freeStorageGB >= 0);
+    assert.ok(typeof hw.totalStorageGB === 'number' && hw.totalStorageGB > 0);
     assert.ok(typeof hw.recommendedModel === 'string' && hw.recommendedModel.length > 0);
 
     const reportPlan = await createAgentPlan({ goal: 'Cek performa PC lalu buat laporan pekerjaan harian dan jadwalkan cek tiap 30 menit', companionConnected: true }, {});
@@ -741,6 +743,71 @@ async function runTests() {
     assert.ok(tools.includes('files.write'));
     assert.ok(tools.includes('scheduler.add'));
     assert.strictEqual(reportPlan.hasSensitiveSteps, true);
+  });
+
+  await test('NOVA Pilot mouse_click enforces DPI, VirtualScreen, WindowFromPoint, GetWindowRect & blocks invalid coords', async () => {
+    const { buildAtomicVerifiedMouseClickScript, normalizePilotAction, formatPilotPreview } = require('../desktop-companion/pilot');
+    assert.throws(() => normalizePilotAction({ kind: 'mouse_click', x: -5, y: 100, targetWindowTitle: 'Notepad', expectedPid: 4321 }), /batas layar/i);
+    assert.throws(() => normalizePilotAction({ kind: 'mouse_click', x: 100, y: 100, button: 'middle', targetWindowTitle: 'Notepad', expectedPid: 4321 }), /left.*right/i);
+    assert.throws(() => normalizePilotAction({ kind: 'mouse_click', x: 100, y: 100, targetWindowTitle: 'Notepad' }), /expectedPid/i);
+
+    const prev = formatPilotPreview({ kind: 'mouse_click', x: 320, y: 240, button: 'left', targetWindowTitle: 'Notepad', expectedPid: 4321 });
+    assert.match(prev, /mouse_click.*\(320, 240\).*Notepad.*4321/);
+
+    const ps = buildAtomicVerifiedMouseClickScript({ expectedPid: 4321, targetWindowTitle: 'Notepad', x: 320, y: 240, button: 'left' });
+    assert.match(ps, /SetProcessDpiAwarenessContext/);
+    assert.match(ps, /VirtualScreen/);
+    assert.match(ps, /GetWindowRect/);
+    assert.match(ps, /WindowFromPoint/);
+    assert.match(ps, /GetAncestor/);
+    assert.match(ps, /BLOCKED_PROCESS_ABORT/);
+    assert.match(ps, /FOCUS_CHANGE_ABORT/);
+  });
+
+  await test('NOVA Pilot fails closed when execution proof is empty, malformed, unverified, or has mismatched PID/pointPid', async () => {
+    const { executePilotAction } = require('../desktop-companion/pilot');
+    const pilotSec = { config: { pilotEnabled: true }, registerChildProcess: () => () => {} };
+    const goodFg = async () => ({ pid: 4321, title: 'Catatan - Notepad', processName: 'notepad' });
+
+    // 1. Empty output -> MUST FAIL CLOSED
+    await assert.rejects(
+      () => executePilotAction({ kind: 'type_text', targetWindowTitle: 'Notepad', expectedPid: 4321, text: 'Halo' }, pilotSec, { getForegroundFn: goodFg, execPsFn: async () => '' }),
+      /FAIL_CLOSED/
+    );
+    // 2. verifiedAtExecution: false -> MUST FAIL CLOSED
+    await assert.rejects(
+      () => executePilotAction({ kind: 'press_key', targetWindowTitle: 'Notepad', expectedPid: 4321, key: 'ENTER' }, pilotSec, { getForegroundFn: goodFg, execPsFn: async () => JSON.stringify({ pid: 4321, verifiedAtExecution: false }) }),
+      /FAIL_CLOSED/
+    );
+    // 3. mouse_click with mismatched pointPid -> MUST FAIL CLOSED
+    await assert.rejects(
+      () => executePilotAction({ kind: 'mouse_click', x: 320, y: 240, button: 'left', targetWindowTitle: 'Notepad', expectedPid: 4321 }, pilotSec, {
+        getForegroundFn: goodFg,
+        execPsFn: async () => JSON.stringify({ pid: 4321, pointPid: 9999, title: 'Catatan - Notepad', verifiedAtExecution: true })
+      }),
+      /FAIL_CLOSED.*pointPid/
+    );
+    // 4. mouse_click with complete valid proof -> PASS
+    const okClick = await executePilotAction({ kind: 'mouse_click', x: 320, y: 240, button: 'left', targetWindowTitle: 'Notepad', expectedPid: 4321 }, pilotSec, {
+      getForegroundFn: goodFg,
+      execPsFn: async () => JSON.stringify({ pid: 4321, pointPid: 4321, title: 'Catatan - Notepad', dpiAware: true, verifiedAtExecution: true })
+    });
+    assert.strictEqual(okClick.ok, true);
+    assert.strictEqual(okClick.data.verifiedAtExecution, true);
+    assert.strictEqual(okClick.data.pointPid, 4321);
+  });
+
+  await test('NOVA Pilot blocks dangerous system/shell target processes even if PID and title match', async () => {
+    const { verifyForegroundTarget } = require('../desktop-companion/pilot');
+    for (const proc of ['powershell', 'cmd', 'regedit', 'taskmgr']) {
+      await assert.rejects(
+        () => verifyForegroundTarget(
+          { targetWindowTitle: 'Admin', expectedPid: 5555 },
+          { getForegroundFn: async () => ({ pid: 5555, title: 'Admin Console', processName: proc }), requireBoth: true }
+        ),
+        /proses sistem\/shell yang diblokir/i
+      );
+    }
   });
 
   console.log(`\nALL ${passed} TESTS PASSED!\n`);
