@@ -2460,7 +2460,7 @@
       if(inCode){codeLines.push(rawLine);return;}
       const line=rawLine.trim();
       if(!line){flushList();return;}
-      if(line.startsWith('- ')){
+      if(line.startsWith('- ')||line.startsWith('* ')){
         if(!ulEl){
           ulEl=document.createElement('ul');
           ulEl.style.cssText='margin:4px 0 8px 18px;padding:0;line-height:1.55;';
@@ -2469,6 +2469,13 @@
         const li=document.createElement('li');
         appendFormatted(li,line.slice(2));
         ulEl.append(li);
+      }else if(/^#{1,3}\s+/.test(line)){
+        flushList();
+        const lvl=line.startsWith('### ')?'h4':(line.startsWith('## ')?'h3':'h3');
+        const h=document.createElement(lvl);
+        h.style.cssText='margin:10px 0 4px;font-size:'+(line.startsWith('# ')?'15px':'13.5px')+';font-weight:700;color:var(--ink);';
+        appendFormatted(h,line.replace(/^#{1,3}\s+/,''));
+        container.append(h);
       }else{
         flushList();
         const p=document.createElement('p');

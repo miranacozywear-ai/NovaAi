@@ -545,6 +545,21 @@
       ].join('\n'));
     }
 
+    if (!sections.length) {
+      const norm = normalizeIndonesian(goal);
+      if (/\b(?:jadwal|agenda|ingatkan|meeting|rapat)\b/i.test(norm)) {
+        const t = extractScheduleTime(goal);
+        const topic = String(goal || '').trim();
+        sections.push([
+          `# Rencana Agenda (${t.label || 'Sesuai Permintaan'})`,
+          `- **Kegiatan Utama:** ${topic}`,
+          `- **Waktu Mulai:** ${t.label || 'Menunggu konfirmasi jam'}`,
+          `- **Persiapan (15 menit sebelumnya):** Siapkan catatan, materi utama, dan pastikan perangkat/koneksi siap.`,
+          `- **Tindak Lanjut:** Catat keputusan dan action items setelah agenda selesai.`
+        ].join('\n'));
+      }
+    }
+
     return sections.join('\n\n').trim();
   }
 

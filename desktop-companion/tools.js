@@ -48,9 +48,9 @@ async function runOllamaChat({ model = '', prompt = '', system = '', ollamaUrl =
   if (system) messages.push({ role: 'system', content: String(system) });
   messages.push({ role: 'user', content: String(prompt || 'Halo') });
 
-  const maxTokens = Math.max(64, Math.min(1200, Number(arguments[0]?.maxTokens) || 420));
+  const maxTokens = Math.max(64, Math.min(1200, Number(arguments[0]?.maxTokens) || 240));
   const ctrl = new AbortController();
-  const timeoutMs = Math.max(5000, Math.min(60000, Number(arguments[0]?.timeoutMs) || 30000));
+  const timeoutMs = Math.max(5000, Math.min(90000, Number(arguments[0]?.timeoutMs) || 45000));
   const timer = setTimeout(() => ctrl.abort(new Error('Ollama timeout (' + timeoutMs + 'ms)')), timeoutMs);
   if (signal && typeof signal.addEventListener === 'function') {
     if (signal.aborted) ctrl.abort(signal.reason);
