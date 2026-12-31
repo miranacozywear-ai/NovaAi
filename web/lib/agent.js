@@ -17,7 +17,8 @@ const SENSITIVE_TOOLS = new Set([
   'scheduler.add',
   'scheduler.remove',
   'pilot.screenshot',
-  'pilot.action'
+  'pilot.action',
+  'network.optimize'
 ]);
 
 const CLOUD_TOOLS = new Set([
@@ -29,6 +30,7 @@ const CLOUD_TOOLS = new Set([
 const LOCAL_TOOLS = new Set([
   'system.diagnostics',
   'network.diagnostics',
+  'network.optimize',
   'ollama.status',
   'files.list',
   'files.read',
@@ -144,7 +146,10 @@ const TOOL_SCHEMAS = Object.freeze({
   'scheduler.remove': { allowedKeys: ['id'], maxLen: { id: 40 } },
   'pilot.inspectScreen': { allowedKeys: [] },
   'pilot.screenshot': { allowedKeys: [] },
-  'pilot.action': { allowedKeys: ['kind', 'windowTitle', 'targetWindowTitle', 'expectedPid', 'url', 'text', 'key'], maxLen: { kind: 32, windowTitle: 80, targetWindowTitle: 80, expectedPid: 12, url: 400, text: 200, key: 16 } },
+  'pilot.action': {
+    allowedKeys: ['kind', 'windowTitle', 'targetWindowTitle', 'expectedPid', 'expectedProcessName', 'url', 'text', 'key'],
+    maxLen: { kind: 32, windowTitle: 80, targetWindowTitle: 80, expectedPid: 12, expectedProcessName: 64, url: 400, text: 200, key: 16 }
+  },
   'network.optimize': { allowedKeys: ['action'], maxLen: { action: 32 } }
 });
 
@@ -162,6 +167,10 @@ function validateToolArgsSchema(tool, rawArgs) {
       const n = Number(src[key]);
       if (!Number.isFinite(n) || n < 1 || n > 10080) throw new Error('intervalMinutes harus antara 1 dan 10080.');
       clean[key] = Math.round(n);
+    } else if (key === 'expectedPid') {
+      const n = Number(src[key]);
+      if (!Number.isInteger(n) || n <= 0) throw new Error('expectedPid harus berupa bilangan bulat positif.');
+      clean[key] = n;
     } else {
       const val = String(src[key]);
       const max = (schema.maxLen && schema.maxLen[key]) || 400;
@@ -203,7 +212,7 @@ function hardenStep(rawStep, idx, companionConnected) {
     requiresApproval: sensitive || Boolean(rawStep?.requiresApproval),
     needsCompanion: isLocal,
     companionReady: !isLocal || Boolean(companionConnected),
-    preview: String(rawStep?.preview || ('Menjalankan tool ' + safeTool)).slice(0, 260),
+    preview: String(rawStep?.preview || ('Menjalankan tool ' + safeTool)).slice(0, 420),
     rollbackStrategy: sensitive
       ? String(rawStep?.rollbackStrategy || 'Backup otomatis dibuat sebelum eksekusi dan dapat di-rollback dari panel Audit.')
       : 'Read-only / non-destruktif (tidak mengubah state permanen).'
@@ -224,7 +233,7 @@ function buildDeterministicPlan(goal, companionConnected) {
       agentRole: 'executor',
       tool: 'system.diagnostics',
       args: {},
-      preview: 'Membaca metrik CPU, RAM, disk, OS, dan koneksi Ollama lokal secara read-only.'
+      preview: 'Membaca metrik CPU, RAM, OS, dan koneksi Ollama lokal secara read-only.'
     });
   }
   if (/\b(?:wifi|wi-fi|jaringan|network|ping|packet\s*loss|gateway|interferensi|link\s*speed)\b/i.test(lower)) {
@@ -233,7 +242,20 @@ function buildDeterministicPlan(goal, companionConnected) {
       agentRole: 'executor',
       tool: 'network.diagnostics',
       args: {},
-      preview: 'Memeriksa Wi-Fi, gateway, ping, packet loss, link speed, dan risiko interferensi tanpa mengubah router.'
+      preview: 'Memeriksa Wi-Fi, DNS lookup, gateway, ping berulang, packet loss, speed median, dan interferensi tanpa mengubah router.'
+    });
+  }
+  const appMatch = lower.match(/\bbuka\s+(notepad|calculator|kalkulator|explorer|vscode|vs\s*code)\b/i);
+  if (appMatch) {
+    const rawApp = appMatch[1].replace(/\s+/g, '');
+    const appMap = { kalkulator: 'calculator', vscode: 'vscode' };
+    const app = appMap[rawApp] || rawApp;
+    steps.push({
+      title: `Buka Aplikasi ${app}`,
+      agentRole: 'executor',
+      tool: 'apps.open',
+      args: { app },
+      preview: `Membuka aplikasi allowlist "${app}" di perangkat lokal (memerlukan persetujuan).`
     });
   }
   if (/\b(?:jendela\s+aktif|window|inspect\s+screen|layar\s+aktif)\b/i.test(lower)) {
@@ -242,7 +264,7 @@ function buildDeterministicPlan(goal, companionConnected) {
       agentRole: 'executor',
       tool: 'pilot.inspectScreen',
       args: {},
-      preview: 'Membaca daftar judul jendela aplikasi aktif secara read-only.'
+      preview: 'Membaca daftar judul & PID jendela aplikasi aktif secara read-only.'
     });
   }
   if (/\b(?:daftar\s+file|list\s+file|lihat\s+folder|isi\s+folder|cek\s+file)\b/i.test(lower)) {
@@ -252,6 +274,37 @@ function buildDeterministicPlan(goal, companionConnected) {
       tool: 'files.list',
       args: { path: '' },
       preview: 'Menampilkan daftar file di direktori allowlist Desktop Companion (read-only).'
+    });
+  }
+  if (/\b(?:jadwalkan|buat\s+jadwal|tambah\s+jadwal)\b/i.test(lower)) {
+    const minMatch = lower.match(/(\d{1,4})\s*menit/);
+    const intervalMinutes = minMatch ? Math.max(1, Math.min(10080, Number(minMatch[1]))) : 60;
+    const action = /\b(?:jaringan|wifi|network)\b/i.test(lower) ? 'network.diagnostics' : 'system.diagnostics';
+    steps.push({
+      title: 'Tambah Tugas Terjadwal Lokal',
+      agentRole: 'executor',
+      tool: 'scheduler.add',
+      args: { name: q.slice(0, 60), intervalMinutes, action },
+      preview: `Menjadwalkan "${action}" setiap ${intervalMinutes} menit (memerlukan persetujuan).`
+    });
+  } else if (/\b(?:lihat\s+jadwal|daftar\s+jadwal|cek\s+jadwal)\b/i.test(lower)) {
+    steps.push({
+      title: 'Daftar Tugas Terjadwal Lokal',
+      agentRole: 'executor',
+      tool: 'scheduler.list',
+      args: {},
+      preview: 'Membaca daftar jadwal otomatis lokal (read-only).'
+    });
+  }
+  if (/\b(?:buat\s+laporan|simpan\s+laporan|tulis\s+laporan|laporan\s+pekerjaan)\b/i.test(lower)) {
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const filename = `laporan-pekerjaan-${dateTag}.md`;
+    steps.push({
+      title: 'Susun & Simpan Laporan Pekerjaan',
+      agentRole: 'executor',
+      tool: 'files.write',
+      args: { path: filename, content: `# Laporan Pekerjaan (${dateTag})\n\nTujuan: ${q}\nDibuat oleh NOVA AI Personal Agent.\n` },
+      preview: `Membuat laporan "${filename}" di NovaWorkspace (memerlukan persetujuan + backup rollback).`
     });
   }
   if (/\b(?:cari|berita|terbaru|riset|research|web|google|harga|cuaca|kurs)\b/i.test(lower)) {

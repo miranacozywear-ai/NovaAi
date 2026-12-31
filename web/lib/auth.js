@@ -10,10 +10,22 @@ const crypto = require('crypto');
 const COOKIE_NAME = 'nova_session';
 const SESSION_TTL_SEC = 12 * 60 * 60; // 12 hours
 
+function isProductionLike(env = process.env) {
+  return String(env.VERCEL_ENV || '').toLowerCase() === 'production' ||
+    String(env.NOVA_FAIL_CLOSED || '').toLowerCase() === 'true';
+}
+
+function isSessionSecretConfigured(env = process.env) {
+  return String(env.NOVA_SESSION_SECRET || '').trim().length >= 16;
+}
+
 function getSessionSecret(env = process.env) {
   const explicit = String(env.NOVA_SESSION_SECRET || '').trim();
   if (explicit && explicit.length >= 16) return explicit;
-  // Deterministic server-only fallback derived from GEMINI_API_KEY if explicit secret isn't set
+  if (isProductionLike(env)) {
+    throw new Error('NOVA_SESSION_SECRET (min 16 karakter) wajib dikonfigurasi pada mode production/fail-closed.');
+  }
+  // Deterministic server-only fallback for local dev/tests only
   const base = String(env.GEMINI_API_KEY || env.ZANDILA_WEB_TOKEN || 'nova-dev-ephemeral-secret');
   return crypto.createHash('sha256').update('nova-session-key:' + base, 'utf8').digest('hex');
 }
@@ -34,9 +46,15 @@ function verifySessionToken(token, env = process.env) {
   const raw = String(token || '').trim();
   const dot = raw.indexOf('.');
   if (dot <= 0) return null;
+  let secret;
+  try {
+    secret = getSessionSecret(env);
+  } catch (e) {
+    return null;
+  }
   const body = raw.slice(0, dot);
   const sig = raw.slice(dot + 1);
-  const expected = crypto.createHmac('sha256', getSessionSecret(env)).update(body).digest('base64url');
+  const expected = crypto.createHmac('sha256', secret).update(body).digest('base64url');
   if (!timingSafeEqualStr(sig, expected)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
@@ -53,7 +71,13 @@ function parseCookies(req) {
   header.split(';').forEach(part => {
     const idx = part.indexOf('=');
     if (idx > 0) {
-      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+      const k = part.slice(0, idx).trim();
+      const rawVal = part.slice(idx + 1).trim();
+      try {
+        out[k] = decodeURIComponent(rawVal);
+      } catch (e) {
+        out[k] = rawVal;
+      }
     }
   });
   return out;
@@ -90,12 +114,38 @@ function buildClearCookieHeader({ secure = true } = {}) {
 function verifyOwnerPasscode(passcode, env = process.env) {
   const expected = String(env.NOVA_OWNER_PASSCODE || env.ZANDILA_WEB_TOKEN || '').trim();
   if (!expected) return { ok: false, configured: false, error: 'NOVA_OWNER_PASSCODE belum diatur di server.' };
+  if (isProductionLike(env) && !isSessionSecretConfigured(env)) {
+    return { ok: false, configured: false, error: 'NOVA_SESSION_SECRET (min 16 karakter) belum diatur di server production.' };
+  }
   if (!timingSafeEqualStr(passcode, expected)) return { ok: false, configured: true, error: 'Passcode tidak valid.' };
   return { ok: true, configured: true };
 }
 
+function isAuthRequired(env = process.env) {
+  const raw = String(env.NOVA_AUTH_REQUIRED || '').trim().toLowerCase();
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  if (isProductionLike(env)) return true;
+  return Boolean(String(env.NOVA_API_ACCESS_TOKEN || '').trim());
+}
+
+function getAuthConfigDiagnostics(env = process.env) {
+  return {
+    productionMode: String(env.VERCEL_ENV || '').toLowerCase() === 'production',
+    failClosed: isProductionLike(env),
+    authRequired: isAuthRequired(env),
+    sessionSecretConfigured: isSessionSecretConfigured(env),
+    passcodeConfigured: Boolean(String(env.NOVA_OWNER_PASSCODE || env.ZANDILA_WEB_TOKEN || '').trim()),
+    apiKeyConfigured: Boolean(String(env.NOVA_API_ACCESS_TOKEN || '').trim())
+  };
+}
+
 module.exports = {
   COOKIE_NAME,
+  isProductionLike,
+  isSessionSecretConfigured,
+  isAuthRequired,
+  getAuthConfigDiagnostics,
   signSession,
   verifySessionToken,
   getAuthenticatedUser,

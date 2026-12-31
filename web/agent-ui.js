@@ -100,12 +100,50 @@
   async function apiAgent(payload) {
     const resp = await fetch('/api/agent', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     const json = await resp.json().catch(() => ({ ok: false, error: 'Respons server tidak valid.' }));
-    if (!json.ok) throw new Error(json.error || 'Permintaan agent gagal.');
+    if (!resp.ok || !json.ok) throw new Error(json.error || ('Permintaan agent gagal (HTTP ' + resp.status + ').'));
     return json.data;
+  }
+
+  async function refreshAuthStatus() {
+    try {
+      const resp = await fetch('/api/auth', { method: 'GET', credentials: 'same-origin' });
+      const json = await resp.json().catch(() => null);
+      if (resp.ok && json && json.ok) {
+        state.authStatus = json;
+        return json;
+      }
+    } catch (e) {}
+    return state.authStatus;
+  }
+
+  async function loginServerAuth(passcode) {
+    const resp = await fetch('/api/auth', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'login', passcode: String(passcode || '') })
+    });
+    const json = await resp.json().catch(() => ({ ok: false, error: 'Respons login tidak valid.' }));
+    if (!resp.ok || !json.ok) throw new Error(json.error || ('Login gagal (HTTP ' + resp.status + ').'));
+    await refreshAuthStatus();
+    return json;
+  }
+
+  async function logoutServerAuth() {
+    const resp = await fetch('/api/auth', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'logout' })
+    });
+    const json = await resp.json().catch(() => ({ ok: false }));
+    await refreshAuthStatus();
+    return json;
   }
 
   async function apiCompanion(path, { method = 'GET', body = null } = {}) {
@@ -119,7 +157,7 @@
       headers: {
         'X-Nova-Token': _companionTokenMemory,
         'X-Nova-Session': SESSION_ID,
-        'X-Nova-User': 'owner'
+        'X-Nova-User': state.authStatus?.userId || 'owner'
       }
     };
     if (body !== null) {
@@ -134,7 +172,7 @@
       if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
         throw new Error('Browser memblokir akses jaringan lokal (Local Network Access: ' + state.lnaPermission + '). Izinkan di ikon gembok/Site Settings.');
       }
-      throw new Error('Tidak dapat menjangkau Desktop Companion di ' + state.companionUrl + '. Pastikan "npm start" berjalan dan izin Local Network Access diizinkan.');
+      throw new Error('Tidak dapat menjangkau Desktop Companion di ' + state.companionUrl + '. Pastikan launcher Companion berjalan dan izin Local Network Access diizinkan.');
     }
     const json = await resp.json().catch(() => ({ ok: false, error: 'Respons Companion tidak valid.' }));
     if (!resp.ok || !json.ok) throw new Error(json.error || ('Companion HTTP ' + resp.status));
@@ -181,7 +219,7 @@
     );
     lbl.textContent = state.companionHalted ? 'STOP' :
       state.running ? 'Agen Aktif' :
-      state.companionConnected ? 'Agent · PC Aktif' : 'Agent Hub';
+      state.companionConnected ? 'Agent · PC' : 'Agent Hub';
   }
 
   function injectEntryButtons() {
@@ -255,7 +293,7 @@
     const bg = document.getElementById('novaHubBackdrop');
     if (bg) bg.classList.toggle('open', state.open);
     if (state.open) {
-      refreshCompanion(true).then(() => renderHub());
+      Promise.all([refreshCompanion(true), refreshAuthStatus()]).then(() => renderHub());
       renderHub();
     }
   }
@@ -288,27 +326,50 @@
       }
       const lower = goal.toLowerCase();
       const steps = [];
+      let order = 1;
+      const pushStep = (s) => steps.push({ id: 'step-' + order, order: order++, ...s });
+
       if (/\b(?:wifi|jaringan|ping|gateway|network|packet)\b/i.test(lower)) {
-        steps.push({ id: 'step-1', order: 1, title: 'Diagnosis Jaringan (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'network.diagnostics', args: {}, riskLevel: 'low', requiresApproval: false, preview: 'Memeriksa Wi-Fi, gateway & ping lokal secara read-only.' });
-      } else if (/\b(?:cpu|ram|performa|diagnos|ollama)\b/i.test(lower)) {
-        steps.push({ id: 'step-1', order: 1, title: 'Diagnosis Perangkat (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'system.diagnostics', args: {}, riskLevel: 'low', requiresApproval: false, preview: 'Membaca CPU, RAM, OS, dan status Ollama lokal.' });
-      } else if (/\b(?:file|folder|direktori)\b/i.test(lower)) {
-        steps.push({ id: 'step-1', order: 1, title: 'Inspeksi Folder Aman (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'files.list', args: { path: '' }, riskLevel: 'low', requiresApproval: false, preview: 'Membaca daftar file di direktori allowlist lokal.' });
-      } else {
+        pushStep({ title: 'Diagnosis Jaringan (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'network.diagnostics', args: {}, riskLevel: 'low', requiresApproval: false, preview: 'Memeriksa Wi-Fi, DNS lookup, gateway & ping lokal secara read-only.' });
+      }
+      if (/\b(?:cpu|ram|performa|diagnos|ollama|komputer)\b/i.test(lower)) {
+        pushStep({ title: 'Diagnosis Perangkat (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'system.diagnostics', args: {}, riskLevel: 'low', requiresApproval: false, preview: 'Membaca CPU, RAM, OS, dan status Ollama lokal.' });
+      }
+      const appMatch = lower.match(/\bbuka\s+(notepad|calculator|kalkulator|explorer|vscode|vs\s*code)\b/i);
+      if (appMatch) {
+        const rawApp = appMatch[1].replace(/\s+/g, '');
+        const app = rawApp === 'kalkulator' ? 'calculator' : rawApp;
+        pushStep({ title: `Buka Aplikasi ${app} (Lokal Offline)`, agentRole: 'executor', target: 'desktop-companion', tool: 'apps.open', args: { app }, riskLevel: 'medium', requiresApproval: true, preview: `Membuka aplikasi lokal "${app}" (wajib persetujuan).` });
+      }
+      if (/\b(?:daftar\s+file|lihat\s+folder|isi\s+folder|list\s+file)\b/i.test(lower)) {
+        pushStep({ title: 'Inspeksi Folder Aman (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'files.list', args: { path: '' }, riskLevel: 'low', requiresApproval: false, preview: 'Membaca daftar file di direktori allowlist lokal.' });
+      }
+      if (/\b(?:jadwalkan|buat\s+jadwal|tambah\s+jadwal)\b/i.test(lower)) {
+        const minMatch = lower.match(/(\d{1,4})\s*menit/);
+        const intervalMinutes = minMatch ? Math.max(1, Math.min(10080, Number(minMatch[1]))) : 60;
+        const action = /\b(?:jaringan|wifi|network)\b/i.test(lower) ? 'network.diagnostics' : 'system.diagnostics';
+        pushStep({ title: 'Tambah Jadwal Lokal (Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'scheduler.add', args: { name: goal.slice(0, 60), intervalMinutes, action }, riskLevel: 'medium', requiresApproval: true, preview: `Menjadwalkan ${action} setiap ${intervalMinutes} menit (wajib persetujuan).` });
+      }
+      if (/\b(?:buat\s+laporan|simpan\s+laporan|laporan\s+pekerjaan)\b/i.test(lower)) {
+        const dateTag = new Date().toISOString().slice(0, 10);
+        const filename = `laporan-pekerjaan-${dateTag}.md`;
+        pushStep({ title: 'Simpan Laporan Pekerjaan (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'files.write', args: { path: filename, content: `# Laporan Pekerjaan (${dateTag})\n\nTujuan: ${goal}\nMode: Offline Lokal NOVA AI.\n` }, riskLevel: 'medium', requiresApproval: true, preview: `Menyimpan file "${filename}" di NovaWorkspace (wajib persetujuan + backup rollback).` });
+      }
+      if (!steps.length) {
         if (!ollama?.running || !ollama?.models?.length) {
           throw new Error('Mode Offline Lokal aktif & tanpa fallback cloud: Ollama lokal belum aktif atau belum memiliki model.');
         }
-        steps.push({ id: 'step-1', order: 1, title: 'Penalaran Lokal via Ollama (Offline)', agentRole: 'analyst', target: 'ollama-local', tool: 'ollama.chat', args: { prompt: goal }, riskLevel: 'low', requiresApproval: false, preview: 'Memproses pertanyaan 100% lokal di Ollama tanpa internet.' });
+        pushStep({ title: 'Penalaran Lokal via Ollama (Offline)', agentRole: 'analyst', target: 'ollama-local', tool: 'ollama.chat', args: { prompt: goal }, riskLevel: 'low', requiresApproval: false, preview: 'Memproses pertanyaan 100% lokal di Ollama tanpa internet.' });
       }
       state.currentPlan = {
         planId: 'OFFLINE-' + Date.now().toString(36).toUpperCase(),
         goal,
         analysis: 'Mode Offline Lokal ketat aktif — tidak ada data yang dikirim ke cloud.',
         steps,
-        hasSensitiveSteps: false,
+        hasSensitiveSteps: steps.some(s => s.requiresApproval),
         routing: { provider: 'ollama', model: ollama?.models?.[0] || 'local-tool', reasons: ['Offline lokal penuh tanpa fallback cloud.'] }
       };
-      for (const s of steps) state.stepStates[s.id] = { status: 'pending' };
+      for (const s of steps) state.stepStates[s.id] = { status: s.requiresApproval ? 'awaiting_approval' : 'pending' };
       renderHub();
       return;
     }
@@ -357,11 +418,12 @@
         });
         res = exec.data;
       } else if (step.target === 'ollama-local') {
+        const memContext = state.memories.slice(0, 6).map(m => '- ' + m.text).join('\n');
         const oRes = await apiCompanion('/api/ollama/chat', {
           method: 'POST',
           body: {
             model: state.currentPlan?.routing?.model || '',
-            system: 'Kamu adalah NOVA AI (mode Offline Lokal Ollama). Jawab akurat dan ringkas dalam bahasa Indonesia.',
+            system: 'Kamu adalah NOVA AI (mode Offline Lokal Ollama). Jawab akurat dan ringkas dalam bahasa Indonesia.' + (memContext ? ('\nMemori pengguna:\n' + memContext) : ''),
             prompt: step.args?.prompt || state.currentPlan.goal
           }
         });
@@ -379,17 +441,7 @@
             }
           });
           res = { ok: true, tool: 'ollama.chat', model: oRes.data.model, ms: oRes.data.ms, output: oRes.data.text };
-        } else if (step.target === 'ollama-local') {
-        const oRes = await apiCompanion('/api/ollama/chat', {
-          method: 'POST',
-          body: {
-            model: state.currentPlan?.routing?.model || '',
-            system: 'Kamu adalah NOVA AI (mode Offline Lokal Ollama). Jawab akurat dan ringkas dalam bahasa Indonesia.',
-            prompt: step.args?.prompt || state.currentPlan.goal
-          }
-        });
-        res = { ok: true, tool: 'ollama.chat', model: oRes.data.model, ms: oRes.data.ms, output: oRes.data.text };
-      } else {
+        } else {
           res = await apiAgent({
             action: 'executeCloudStep',
             step,
@@ -672,11 +724,11 @@
           <div class="nh-card-head">
             <span>NOVA Network Optimizer</span>
             <div class="nh-row">
-              <button type="button" class="nh-btn" id="nhNetRunBtn">1. Diagnosis (Read-Only)</button>
-              <button type="button" class="nh-btn primary" id="nhNetOptBtn">2. Optimasi DNS (Approval)</button>
+              <button type="button" class="nh-btn" id="nhNetRunBtn">1. Diagnosis Berulang (Read-Only)</button>
+              <button type="button" class="nh-btn primary" id="nhNetOptBtn">2. Flush DNS (Approval)</button>
             </div>
           </div>
-          <div class="nh-muted">Diagnosis Wi-Fi, gateway, ping, packet loss, link speed &amp; interferensi, lalu optimasi lokal aman dengan perbandingan sebelum-sesudah (tidak pernah mengubah router otomatis).</div>
+          <div class="nh-muted">Pengukuran berulang (median download/upload, DNS lookup, ping/p95/jitter/loss, Wi-Fi &amp; interferensi). <strong>Catatan:</strong> Flush DNS hanya menyegarkan cache resolusi domain lokal dan tidak otomatis meningkatkan kecepatan bandwidth ISP.</div>
           ${state.networkDiag ? `<div class="nh-output">${esc(state.networkDiag)}</div>` : ''}
           ${state.networkOptResult ? `<div class="nh-output" style="border:1px solid rgba(16,185,129,0.4);">${esc(state.networkOptResult)}</div>` : ''}
         </div>
@@ -704,14 +756,14 @@
     });
     document.getElementById('nhNetRunBtn')?.addEventListener('click', async () => {
       const btn = document.getElementById('nhNetRunBtn');
-      btn.disabled = true; btn.textContent = 'Memeriksa…';
+      btn.disabled = true; btn.textContent = 'Mengukur berulang…';
       try {
         const res = await apiCompanion('/api/network');
         const recs = (res.data?.recommendations || []).map(r => '• ' + r.title + ': ' + r.reason).join('\n');
         state.networkDiag = res.output + (recs ? '\n\nRekomendasi:\n' + recs : '');
         renderHub();
       } catch (e) { alert('Gagal cek jaringan: ' + e.message); }
-      finally { btn.disabled = false; btn.textContent = '1. Diagnosis (Read-Only)'; }
+      finally { btn.disabled = false; btn.textContent = '1. Diagnosis Berulang (Read-Only)'; }
     });
     document.getElementById('nhNetOptBtn')?.addEventListener('click', async () => {
       const btn = document.getElementById('nhNetOptBtn');
@@ -719,13 +771,13 @@
       try {
         const prev = await apiCompanion('/api/tools/preview', { method: 'POST', body: { tool: 'network.optimize', args: { action: 'flush_dns' } } });
         if (!confirm('Persetujuan Optimasi Jaringan:\n' + prev.data.preview)) return;
-        btn.textContent = 'Mengoptimasi…';
+        btn.textContent = 'Mengukur Sebelum/Sesudah…';
         const exec = await apiCompanion('/api/tools/execute', { method: 'POST', body: { tool: 'network.optimize', approved: true, approvalId: prev.data.approvalId } });
         state.networkOptResult = exec.data.output;
         await refreshCompanion(true);
         renderHub();
       } catch (e) { alert('Optimasi jaringan gagal: ' + e.message); }
-      finally { btn.disabled = false; btn.textContent = '2. Optimasi DNS (Approval)'; }
+      finally { btn.disabled = false; btn.textContent = '2. Flush DNS (Approval)'; }
     });
     document.getElementById('nhCompRevoke')?.addEventListener('click', async () => {
       try {
@@ -805,7 +857,37 @@
   }
 
   function renderSecurityTab(body) {
+    const auth = state.authStatus;
+    const quota = auth?.quota;
     body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Autentikasi Server &amp; Kuota Redis</span>
+          <span class="nh-tag ${auth?.authenticated ? 'risk-low' : (auth?.authRequired ? 'risk-high' : 'risk-medium')}">
+            ${auth?.authenticated ? ('LOGIN: ' + esc(auth.userId || 'owner')) : (auth?.authRequired ? 'WAJIB LOGIN' : 'MODE PUBLIK/DEV')}
+          </span>
+        </div>
+        <div class="nh-row">
+          <span class="nh-tag ${auth?.redisConfigured ? 'risk-low' : 'risk-medium'}">Redis: ${auth?.redisConfigured ? 'Upstash Aktif' : 'Belum Dikonfigurasi'}</span>
+          <span class="nh-tag ${auth?.failClosed ? 'risk-low' : ''}">Fail-Closed: ${auth?.failClosed ? 'AKTIF' : 'Dev'}</span>
+          <span class="nh-tag">${esc(quota?.backend || 'checking')}</span>
+        </div>
+        ${quota && quota.ok ? `
+          <div class="nh-muted"><strong>Kuota Harian:</strong> ${quota.calls}/${quota.maxCalls} panggilan · ${quota.tokens}/${quota.maxTokens} token · ${quota.agentRuns}/${quota.maxAgentRuns} agent run</div>
+        ` : (quota?.error ? `<div class="nh-muted" style="color:#ef4444;">${esc(quota.error)}</div>` : '')}
+        ${auth?.authenticated ? `
+          <div class="nh-row">
+            <button type="button" class="nh-btn danger" id="nhAuthLogout">Keluar Sesi HttpOnly</button>
+            <button type="button" class="nh-btn" id="nhAuthRefresh">Segarkan Status</button>
+          </div>
+        ` : `
+          <div class="nh-row">
+            <input class="nh-input" id="nhOwnerPass" type="password" placeholder="Passcode Pemilik (HttpOnly Cookie)" style="flex:1;" />
+            <button type="button" class="nh-btn primary" id="nhAuthLogin">Masuk</button>
+          </div>
+        `}
+        <div class="nh-muted" id="nhAuthMsg"></div>
+      </div>
       <div class="nh-card">
         <div class="nh-card-head">
           <span>Emergency Stop &amp; Kontrol Izin</span>
@@ -850,6 +932,25 @@
         </div>
       </div>
     `;
+    document.getElementById('nhAuthLogin')?.addEventListener('click', async () => {
+      const inp = document.getElementById('nhOwnerPass');
+      const msg = document.getElementById('nhAuthMsg');
+      if (!inp.value.trim()) { msg.textContent = 'Masukkan passcode pemilik terlebih dahulu.'; return; }
+      msg.textContent = 'Memverifikasi di server…';
+      try {
+        await loginServerAuth(inp.value);
+        inp.value = '';
+        renderHub();
+      } catch (e) { msg.style.color = '#ef4444'; msg.textContent = e.message; }
+    });
+    document.getElementById('nhAuthLogout')?.addEventListener('click', async () => {
+      await logoutServerAuth();
+      renderHub();
+    });
+    document.getElementById('nhAuthRefresh')?.addEventListener('click', async () => {
+      await refreshAuthStatus();
+      renderHub();
+    });
     document.getElementById('nhSecStop')?.addEventListener('click', handleEmergencyStop);
     document.getElementById('nhSecResume')?.addEventListener('click', async () => {
       try {
@@ -888,7 +989,7 @@
           alert('Rollback berhasil: ' + r.data.filePath);
           await refreshCompanion(true);
           renderHub();
-        } catch (e) { alert(e.message); }
+        } catch (e) { alert('Rollback gagal: ' + e.message); }
       });
     });
   }
@@ -912,6 +1013,7 @@
   window.addEventListener('DOMContentLoaded', () => {
     injectEntryButtons();
     probeLocalNetworkPermission();
+    refreshAuthStatus();
     refreshCompanion(true);
   });
 })();

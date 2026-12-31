@@ -5,8 +5,14 @@
  * Uses HttpOnly SameSite=Strict session cookies (never exposes secrets to frontend JS).
  */
 
-const { getAuthenticatedUser, buildSessionCookieHeader, buildClearCookieHeader, verifyOwnerPasscode } = require('../lib/auth');
-const { checkDistributedRateLimit, getAccountQuotaStatus } = require('../lib/guard');
+const {
+  getAuthenticatedUser,
+  getAuthConfigDiagnostics,
+  buildSessionCookieHeader,
+  buildClearCookieHeader,
+  verifyOwnerPasscode
+} = require('../lib/auth');
+const { checkDistributedRateLimit, getAccountQuotaStatus, hasRedis } = require('../lib/guard');
 
 async function readJson(req) {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
@@ -26,15 +32,22 @@ async function handler(req, res) {
 
   if (method === 'GET') {
     const auth = getAuthenticatedUser(req, process.env);
-    const authRequired = String(process.env.NOVA_AUTH_REQUIRED || '').toLowerCase() === 'true';
+    const diag = getAuthConfigDiagnostics(process.env);
     const quota = await getAccountQuotaStatus(req, auth.userId, process.env);
     res.statusCode = 200;
     res.end(JSON.stringify({
       ok: true,
       authenticated: auth.authenticated,
       userId: auth.userId,
-      authRequired,
-      passcodeConfigured: Boolean(process.env.NOVA_OWNER_PASSCODE || process.env.ZANDILA_WEB_TOKEN),
+      role: auth.role,
+      method: auth.method,
+      authRequired: diag.authRequired,
+      failClosed: diag.failClosed,
+      productionMode: diag.productionMode,
+      redisConfigured: hasRedis(process.env),
+      sessionSecretConfigured: diag.sessionSecretConfigured,
+      passcodeConfigured: diag.passcodeConfigured,
+      apiKeyConfigured: diag.apiKeyConfigured,
       quota
     }));
     return;

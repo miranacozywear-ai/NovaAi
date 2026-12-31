@@ -293,7 +293,7 @@ async function runTests() {
       await fetch(baseUrl + '/api/resume', { method: 'POST', headers: { 'X-Nova-Token': token } });
     });
 
-    await test('NOVA Network Optimizer blocks unapproved run and executes Before/After flush_dns when approved', async () => {
+    await test('NOVA Network Optimizer blocks unapproved run, uses repeated median measurements, and assesses DNS honestly', async () => {
       const unapproved = await fetch(baseUrl + '/api/tools/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
@@ -307,28 +307,108 @@ async function runTests() {
         body: JSON.stringify({ tool: 'network.optimize', args: { action: 'flush_dns' } })
       })).json();
       assert.strictEqual(prev.ok, true);
+      assert.match(prev.data.preview, /tidak otomatis menaikkan bandwidth/i);
 
-      const exec = await (await fetch(baseUrl + '/api/tools/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token, 'X-Nova-Session': 'net-opt-sess', 'X-Nova-User': 'owner' },
-        body: JSON.stringify({ tool: 'network.optimize', approved: true, approvalId: prev.data.approvalId })
-      })).json();
-      assert.strictEqual(exec.ok, true);
-      const cmp = exec.data.data.comparison;
-      assert.ok(cmp.before && cmp.after);
-      assert.ok('internetDownloadMbps' in cmp.before && 'internetUploadMbps' in cmp.before && 'internetJitterMs' in cmp.before && 'wifiLinkRxMbps' in cmp.before);
-      assert.match(exec.data.output, /Sebelum:[\s\S]*Sesudah:/);
-      console.log('    -> Real Network Before/After:', exec.data.output.replace(/\n/g, ' | '));
+      const { runNetworkDiagnostics, runNetworkOptimize } = require('../desktop-companion/network');
+      // Deterministic fast repeated test with injected runners (proves median outlier resistance & honest DNS verdict)
+      let dlCall = 0;
+      const dlSpeeds = [10, 50, 52, 51, 53, 52]; // first trial outlier should be ignored by median!
+      const mockFetch = async (url) => {
+        if (String(url).includes('__down')) {
+          const mbps = dlSpeeds[dlCall++ % dlSpeeds.length];
+          const bytes = Math.round((mbps * 1e6 * 0.1) / 8);
+          await new Promise(r => setTimeout(r, 95));
+          return { ok: true, arrayBuffer: async () => Buffer.alloc(bytes) };
+        }
+        await new Promise(r => setTimeout(r, 80));
+        return { ok: true };
+      };
+      const mockPingRunner = async (file) => {
+        if (file === 'ping') {
+          return { ok: true, stdout: '64 bytes: time=22.0 ms\n64 bytes: time=24.0 ms\n64 bytes: time=26.0 ms\n64 bytes: time=25.0 ms\n0% packet loss' };
+        }
+        return { ok: true, stdout: '' };
+      };
+      const healthyDns = async () => ({ address: '1.1.1.1' });
+
+      // Healthy DNS should NOT recommend flush_dns even if ping runs
+      const diag = await runNetworkDiagnostics({
+        pingRounds: 2, pingsPerRound: 4, dnsRounds: 2, speedRounds: 3,
+        fetchImpl: mockFetch, dnsLookupFn: healthyDns, cmdRunner: mockPingRunner
+      });
+      assert.strictEqual(diag.data.dnsFlushDoesNotIncreaseBandwidth, true);
+      assert.strictEqual(diag.data.recommendations.some(r => r.id === 'flush_dns'), false);
+      assert.strictEqual(diag.data.internetSpeed.downloadTrials.length, 3);
+      assert.strictEqual(diag.data.internetPing.sampleCount, 8);
+
+      const opt = await runNetworkOptimize({ action: 'flush_dns' }, {
+        pingRounds: 2, pingsPerRound: 4, dnsRounds: 2, speedRounds: 3, settleMs: 10,
+        fetchImpl: mockFetch, dnsLookupFn: healthyDns, cmdRunner: mockPingRunner
+      });
+      assert.strictEqual(opt.ok, true);
+      const cmp = opt.data.comparison;
+      assert.strictEqual(cmp.assessment.flushDnsBoostsBandwidth, false);
+      assert.strictEqual(cmp.before.downloadTrials.length, 3);
+      assert.strictEqual(cmp.after.downloadTrials.length, 3);
+      assert.match(opt.output, /Sebelum:[\s\S]*Sesudah:[\s\S]*Penilaian Jujur/i);
     });
 
-    await test('NOVA Pilot verifyForegroundTarget blocks mismatched PID & missing target', async () => {
-      await assert.rejects(() => verifyForegroundTarget({}), /targetWindowTitle atau expectedPid wajib/i);
-      await assert.rejects(() => verifyForegroundTarget({ targetWindowTitle: 'NON_EXISTENT_WINDOW_XYZ_999', expectedPid: 999999 }), /tidak cocok/i);
-      const fullPrev = buildPreview('pilot.action', { kind: 'type_text', targetWindowTitle: 'Notepad', expectedPid: 1234, text: 'Halo' }, security);
-      assert.match(fullPrev, /kind=type_text/);
-      assert.match(fullPrev, /window="Notepad"/);
-      assert.match(fullPrev, /expectedPid=1234/);
-      assert.match(fullPrev, /text="Halo"/);
+    await test('NOVA Pilot enforces simultaneous PID + targetWindowTitle, execution-time TOCTOU re-check, and exact full preview', async () => {
+      const { executePilotAction, normalizePilotAction } = require('../desktop-companion/pilot');
+
+      // Missing either PID or targetWindowTitle MUST be rejected!
+      await assert.rejects(() => verifyForegroundTarget({}), /expectedPid.*targetWindowTitle wajib/i);
+      await assert.rejects(() => verifyForegroundTarget({ targetWindowTitle: 'Notepad' }), /expectedPid.*targetWindowTitle wajib/i);
+      await assert.rejects(() => verifyForegroundTarget({ expectedPid: 1234 }), /expectedPid.*targetWindowTitle wajib/i);
+      await assert.rejects(() => verifyForegroundTarget({ targetWindowTitle: 'Notepad', expectedPid: -5 }), /expectedPid.*targetWindowTitle wajib/i);
+
+      // Simultaneous validation passes ONLY when BOTH match
+      const okFg = await verifyForegroundTarget(
+        { targetWindowTitle: 'Notepad', expectedPid: 4321 },
+        { getForegroundFn: async () => ({ pid: 4321, title: 'Catatan.txt - Notepad', processName: 'notepad' }) }
+      );
+      assert.strictEqual(okFg.pid, 4321);
+
+      // Mismatched PID with matching title MUST fail!
+      await assert.rejects(
+        () => verifyForegroundTarget(
+          { targetWindowTitle: 'Notepad', expectedPid: 4321 },
+          { getForegroundFn: async () => ({ pid: 9999, title: 'Catatan.txt - Notepad', processName: 'notepad' }) }
+        ),
+        /Verifikasi PID gagal/i
+      );
+
+      // Full 200-char preview MUST match exact normalized text (including stripped SendKeys modifiers)
+      const longText = 'Laporan harian NOVA AI 2026: ' + 'A'.repeat(160) + ' ^%+{ENTER}';
+      const norm = normalizePilotAction({ kind: 'type_text', targetWindowTitle: 'Notepad', expectedPid: 4321, text: longText });
+      const fullPrev = buildPreview('pilot.action', { kind: 'type_text', targetWindowTitle: 'Notepad', expectedPid: 4321, text: longText }, security);
+      assert.ok(fullPrev.includes(norm.actualText), 'Preview must include full actual normalized text without truncation');
+      assert.ok(!fullPrev.includes('^%+'), 'Preview must reflect sanitized actual text');
+      assert.match(fullPrev, /expectedPid=4321/);
+      assert.match(fullPrev, /targetWindow="Notepad"/);
+
+      // Execution-time TOCTOU re-verification: foreground changes between pre-check and execution -> MUST ABORT!
+      const pilotSec = { config: { pilotEnabled: true }, registerChildProcess: () => () => {} };
+      let fgCalls = 0;
+      await assert.rejects(
+        () => executePilotAction(
+          { kind: 'type_text', targetWindowTitle: 'Notepad', expectedPid: 4321, text: 'Aman' },
+          pilotSec,
+          {
+            getForegroundFn: async () => {
+              fgCalls++;
+              return fgCalls === 1
+                ? { pid: 4321, title: 'Catatan - Notepad', processName: 'notepad' }
+                : { pid: 8888, title: 'Windows PowerShell', processName: 'powershell' };
+            },
+            execPsFn: async (script) => {
+              assert.match(script, /TOCTOU_ABORT/, 'PowerShell script must contain atomic execution-time foreground check');
+              return JSON.stringify({ pid: 4321, title: 'Catatan - Notepad', verifiedAtExecution: true });
+            }
+          }
+        ),
+        /Verifikasi PID gagal/i
+      );
     });
 
     await test('Offline zero-cloud-traffic test: Ollama local chat sends 0 bytes to cloud', async () => {
@@ -596,6 +676,71 @@ async function runTests() {
     } finally {
       if (oldAuth === undefined) delete process.env.NOVA_AUTH_REQUIRED; else process.env.NOVA_AUTH_REQUIRED = oldAuth;
     }
+  });
+
+  await test('VERCEL_ENV=production fails closed (503) when Upstash Redis or Auth secrets are unconfigured', async () => {
+    const prodEnvNoRedis = { VERCEL_ENV: 'production' };
+    const req = { headers: { 'x-forwarded-for': '198.51.100.77' } };
+
+    const rl = await checkDistributedRateLimit(req, { scope: 'agent', limit: 10 }, prodEnvNoRedis);
+    assert.strictEqual(rl.allowed, false);
+    assert.strictEqual(rl.failClosed, true);
+    assert.strictEqual(rl.backend, 'unconfigured');
+
+    const qt = await consumeAccountQuota(req, { userId: 'owner', estimatedTokens: 1000 }, prodEnvNoRedis);
+    assert.strictEqual(qt.allowed, false);
+    assert.strictEqual(qt.failClosed, true);
+
+    const qs = await getAccountQuotaStatus(req, 'owner', prodEnvNoRedis);
+    assert.strictEqual(qs.ok, false);
+    assert.strictEqual(qs.failClosed, true);
+
+    const acc = checkOptionalApiAccess(req, prodEnvNoRedis);
+    assert.strictEqual(acc.ok, false);
+    assert.strictEqual(acc.failClosed, true);
+    assert.strictEqual(acc.statusCode, 503);
+
+    // Production login without NOVA_SESSION_SECRET must also fail closed!
+    const loginCheck = verifyOwnerPasscode('my-pass-123', { VERCEL_ENV: 'production', NOVA_OWNER_PASSCODE: 'my-pass-123' });
+    assert.strictEqual(loginCheck.ok, false);
+    assert.strictEqual(loginCheck.configured, false);
+    assert.match(loginCheck.error, /NOVA_SESSION_SECRET/i);
+  });
+
+  console.log('\n=== 7. Strict CSP, Launcher & Daily Workflow Tests ===');
+  await test('Hardened CSP has zero inline <script> in index.html and no script-src unsafe-inline in vercel.json/_headers', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+    const inlineScripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>/gi)];
+    assert.strictEqual(inlineScripts.length, 0, 'web/index.html must contain zero inline <script> tags');
+    assert.strictEqual(/\son[a-z]+\s*=/i.test(html), false, 'web/index.html must contain zero inline HTML event attributes');
+
+    const vercelCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'web', 'vercel.json'), 'utf8'));
+    const headers = vercelCfg.headers[0].headers;
+    const csp = headers.find(h => h.key === 'Content-Security-Policy').value;
+    const perm = headers.find(h => h.key === 'Permissions-Policy').value;
+    const scriptSrc = csp.match(/script-src[^;]+/i)[0];
+    assert.ok(!scriptSrc.includes("'unsafe-inline'"), 'script-src must NOT contain unsafe-inline');
+    assert.ok(!scriptSrc.includes("'unsafe-eval'"), 'script-src must NOT contain unsafe-eval');
+    assert.match(csp, /worker-src 'self' blob:/i);
+    assert.match(perm, /microphone=\(self\)/);
+    assert.match(perm, /camera=\(self\)/);
+
+    const cfHeaders = fs.readFileSync(path.join(__dirname, '..', 'web', '_headers'), 'utf8');
+    assert.ok(cfHeaders.includes(csp), 'web/_headers CSP must match web/vercel.json');
+  });
+
+  await test('Hardware-aware Ollama setup module & daily workflow deterministic planner work cleanly', async () => {
+    const { detectHardwareProfile } = require('../desktop-companion/ollama-setup');
+    const hw = detectHardwareProfile();
+    assert.ok(hw.totalMemGB > 0 && hw.cpuCores >= 1);
+    assert.ok(typeof hw.recommendedModel === 'string' && hw.recommendedModel.length > 0);
+
+    const reportPlan = await createAgentPlan({ goal: 'Cek performa PC lalu buat laporan pekerjaan harian dan jadwalkan cek tiap 30 menit', companionConnected: true }, {});
+    const tools = reportPlan.steps.map(s => s.tool);
+    assert.ok(tools.includes('system.diagnostics'));
+    assert.ok(tools.includes('files.write'));
+    assert.ok(tools.includes('scheduler.add'));
+    assert.strictEqual(reportPlan.hasSensitiveSteps, true);
   });
 
   console.log(`\nALL ${passed} TESTS PASSED!\n`);

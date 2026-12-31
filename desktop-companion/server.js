@@ -45,8 +45,11 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
   const security = createSecurityManager(stateDir);
   const scheduler = createScheduler(security.stateDir, async (task) => {
     if (security.isHalted()) return;
-    if (task.action === 'system.diagnostics') {
-      await runDiagnostics(security, fetchImpl).catch(() => {});
+    try {
+      const res = await executeLocalTool(task.action, {}, security, scheduler, fetchImpl);
+      security.logAudit({ action: 'scheduler.run', tool: task.action, status: 'ok', detail: `Jadwal "${task.name}" (${task.id}): ${res.output}` });
+    } catch (e) {
+      security.logAudit({ action: 'scheduler.run', tool: task.action, status: 'error', detail: `Jadwal "${task.name}" gagal: ${e.message || e}` });
     }
   });
 
@@ -75,7 +78,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
       return sendJson(res, 200, {
         ok: true,
         name: 'NOVA Desktop Companion',
-        version: '1.1.0',
+        version: '1.2.0',
         halted: security.isHalted(),
         pilotEnabled: Boolean(security.config.pilotEnabled),
         requiresAuth: true
@@ -111,7 +114,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
       }
 
       if (req.method === 'GET' && urlPath === '/api/network') {
-        const net = await runNetworkDiagnostics({ signal: abortHandle.signal });
+        const net = await runNetworkDiagnostics({ signal: abortHandle.signal, registerChild: security.registerChildProcess, fetchImpl });
         return sendJson(res, 200, { ok: true, data: net.data, output: net.output });
       }
 
@@ -146,10 +149,11 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
       if (urlPath === '/api/ollama/chat') {
         if (security.isHalted()) return sendJson(res, 423, { ok: false, error: 'Emergency Stop aktif.' });
         const result = await runOllamaChat({
-          model: body.model,
+          model: body.model || security.config.defaultOllamaModel || '',
           prompt: body.prompt,
           system: body.system,
-          ollamaUrl: security.config.ollamaUrl
+          ollamaUrl: security.config.ollamaUrl,
+          signal: abortHandle.signal
         }, fetchImpl);
         security.logAudit({ action: 'ollama.chat', status: 'ok', detail: `Model ${result.model} (${result.ms} ms)` });
         return sendJson(res, 200, { ok: true, data: result });

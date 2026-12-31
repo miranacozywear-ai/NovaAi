@@ -10,7 +10,7 @@ const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
 const { runNetworkDiagnostics, runNetworkOptimize } = require('./network');
-const { inspectScreen, captureScreenshot, executePilotAction } = require('./pilot');
+const { inspectScreen, captureScreenshot, executePilotAction, formatPilotPreview } = require('./pilot');
 
 const SAFE_APPS = Object.freeze({
   notepad: { win32: ['notepad.exe'], darwin: ['open', '-a', 'TextEdit'], linux: ['gedit'] },
@@ -36,12 +36,12 @@ async function probeOllama(ollamaUrl = 'http://127.0.0.1:11434', fetchImpl = fet
   }
 }
 
-async function runOllamaChat({ model = '', prompt = '', system = '', ollamaUrl = 'http://127.0.0.1:11434' } = {}, fetchImpl = fetch) {
+async function runOllamaChat({ model = '', prompt = '', system = '', ollamaUrl = 'http://127.0.0.1:11434', signal } = {}, fetchImpl = fetch) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const probe = await probeOllama(base, fetchImpl);
   if (!probe.running) throw new Error('Ollama tidak berjalan di ' + base + '. Jalankan Ollama terlebih dahulu.');
   const targetModel = String(model || probe.models[0] || '').trim();
-  if (!targetModel) throw new Error('Belum ada model terpasang di Ollama. Jalankan "ollama pull gemma3:4b" atau "ollama pull llama3.2".');
+  if (!targetModel) throw new Error('Belum ada model terpasang di Ollama. Jalankan "node desktop-companion/nova-launcher.js setup-ollama".');
 
   const t0 = Date.now();
   const messages = [];
@@ -51,7 +51,8 @@ async function runOllamaChat({ model = '', prompt = '', system = '', ollamaUrl =
   const resp = await fetchImpl(base + '/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: targetModel, messages, stream: false })
+    body: JSON.stringify({ model: targetModel, messages, stream: false }),
+    signal
   });
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(json.error || ('Ollama HTTP ' + resp.status));
@@ -182,19 +183,10 @@ function buildPreview(tool, args = {}, security) {
       return `Menghapus tugas terjadwal ID ${args.id || ''}.`;
     case 'pilot.screenshot':
       return 'Mengambil tangkapan layar lokal untuk verifikasi visual NOVA Pilot (tersimpan di ~/.nova-companion/captures/).';
-    case 'pilot.action': {
-      const details = [
-        `kind=${args.kind || 'unknown'}`,
-        args.targetWindowTitle || args.windowTitle ? `window="${args.targetWindowTitle || args.windowTitle}"` : null,
-        args.expectedPid != null ? `expectedPid=${args.expectedPid}` : null,
-        args.url ? `url="${args.url}"` : null,
-        args.text ? `text="${String(args.text).slice(0, 120)}" (${String(args.text).length} chars)` : null,
-        args.key ? `key=${args.key}` : null
-      ].filter(Boolean).join(', ');
-      return `NOVA Pilot akan menjalankan aksi UI [${details}]. Verifikasi foreground window & PID aktif sebelum eksekusi.`;
-    }
+    case 'pilot.action':
+      return formatPilotPreview(args);
     case 'network.optimize':
-      return `NOVA Network Optimizer akan menjalankan aksi="${args.action || 'flush_dns'}" (lokal OS Windows, tidak menyentuh router) + mengukur download, upload, latency, jitter & packet loss Sebelum dan Sesudah.`;
+      return `NOVA Network Optimizer akan menjalankan aksi="${args.action || 'flush_dns'}" (hanya menyegarkan cache DNS lokal OS, tidak menyentuh router & tidak otomatis menaikkan bandwidth ISP) dengan pengukuran berulang Sebelum dan Sesudah (median speed, DNS lookup, ping/p95/jitter/loss).`;
     default:
       return `Menjalankan tool ${tool} secara aman.`;
   }
@@ -214,19 +206,19 @@ async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl 
     }
 
     case 'network.diagnostics': {
-      const res = await runNetworkDiagnostics({ signal });
+      const res = await runNetworkDiagnostics({ signal, registerChild: security.registerChildProcess, fetchImpl });
       security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
       return { ...res, ms: Date.now() - t0 };
     }
 
     case 'network.optimize': {
-      const res = await runNetworkOptimize(args, { signal, registerChild: security.registerChildProcess });
+      const res = await runNetworkOptimize(args, { signal, registerChild: security.registerChildProcess, fetchImpl });
       security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
       return { ...res, ms: Date.now() - t0 };
     }
 
     case 'pilot.inspectScreen': {
-      const res = await inspectScreen({ signal });
+      const res = await inspectScreen({ signal, registerChild: security.registerChildProcess });
       security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
       return { ...res, ms: Date.now() - t0 };
     }

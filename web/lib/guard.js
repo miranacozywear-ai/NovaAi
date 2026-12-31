@@ -7,7 +7,7 @@
  */
 
 const crypto = require('crypto');
-const { getAuthenticatedUser } = require('./auth');
+const { getAuthenticatedUser, isAuthRequired, isProductionLike, isSessionSecretConfigured } = require('./auth');
 
 const buckets = new Map();
 const dailyUsage = new Map();
@@ -30,10 +30,13 @@ function hasRedis(env = process.env) {
   return Boolean(String(env.UPSTASH_REDIS_REST_URL || '').trim() && String(env.UPSTASH_REDIS_REST_TOKEN || '').trim());
 }
 
-function isFailClosed(env = process.env) {
+function isStrictFailClosedRequired(env = process.env) {
   return String(env.NOVA_FAIL_CLOSED || '').toLowerCase() === 'true' ||
-    String(env.VERCEL_ENV || '').toLowerCase() === 'production' ||
-    hasRedis(env);
+    String(env.VERCEL_ENV || '').toLowerCase() === 'production';
+}
+
+function isFailClosed(env = process.env) {
+  return isStrictFailClosedRequired(env) || hasRedis(env);
 }
 
 async function redisPipeline(commands, env = process.env, fetchImpl = fetch) {
@@ -107,13 +110,13 @@ async function checkDistributedRateLimit(req, { scope = 'api', limit = 30, windo
         };
       }
     }
-  } else if (String(env.NOVA_FAIL_CLOSED || '').toLowerCase() === 'true') {
+  } else if (isStrictFailClosedRequired(env)) {
     return {
       allowed: false,
       failClosed: true,
       backend: 'unconfigured',
       retryAfterSec: 30,
-      error: 'Fail-closed aktif tetapi UPSTASH_REDIS_REST_URL/TOKEN belum dikonfigurasi.'
+      error: 'Fail-closed production aktif tetapi UPSTASH_REDIS_REST_URL/TOKEN belum dikonfigurasi.'
     };
   }
   return checkServerlessRateLimit(req, { scope, limit, windowMs: windowSec * 1000 });
@@ -157,12 +160,12 @@ async function consumeAccountQuota(req, { userId = null, estimatedTokens = 1500,
         };
       }
     }
-  } else if (String(env.NOVA_FAIL_CLOSED || '').toLowerCase() === 'true') {
+  } else if (isStrictFailClosedRequired(env)) {
     return {
       allowed: false,
       failClosed: true,
       backend: 'unconfigured',
-      error: 'Fail-closed kuota aktif tetapi Upstash Redis belum dikonfigurasi.'
+      error: 'Fail-closed kuota production aktif tetapi Upstash Redis belum dikonfigurasi.'
     };
   }
 
@@ -215,6 +218,18 @@ async function getAccountQuotaStatus(req, userId = null, env = process.env, fetc
     }
   }
 
+  if (isStrictFailClosedRequired(env)) {
+    return {
+      ok: false,
+      failClosed: true,
+      backend: 'unconfigured',
+      error: 'Upstash Redis belum dikonfigurasi (fail-closed production aktif).',
+      maxCalls,
+      maxTokens,
+      maxAgentRuns
+    };
+  }
+
   const mKey = `${day}:${acct}`;
   const cur = dailyUsage.get(mKey) || { calls: 0, tokens: 0, agentRuns: 0 };
   return {
@@ -233,20 +248,39 @@ function checkOptionalApiAccess(req, env = process.env) {
   const auth = getAuthenticatedUser(req, env);
   if (auth.authenticated) return { ok: true, userId: auth.userId, mode: auth.method };
 
-  const authRequired = String(env.NOVA_AUTH_REQUIRED || '').toLowerCase() === 'true';
-  const required = String(env.NOVA_API_ACCESS_TOKEN || '').trim();
-  if (!authRequired && !required) return { ok: true, userId: null, mode: 'public-rate-limited' };
+  const authRequired = isAuthRequired(env);
+  const requiredKey = String(env.NOVA_API_ACCESS_TOKEN || '').trim();
+  if (!authRequired && !requiredKey) return { ok: true, userId: null, mode: 'public-rate-limited' };
 
   const provided = String(
     req?.headers?.['x-nova-api-key'] ||
     String(req?.headers?.authorization || '').replace(/^Bearer\s+/i, '')
   ).trim();
-  if (required && provided) {
+  if (requiredKey && provided) {
     const a = crypto.createHash('sha256').update('nova-api:' + provided, 'utf8').digest();
-    const b = crypto.createHash('sha256').update('nova-api:' + required, 'utf8').digest();
+    const b = crypto.createHash('sha256').update('nova-api:' + requiredKey, 'utf8').digest();
     if (crypto.timingSafeEqual(a, b)) return { ok: true, userId: 'api-owner', mode: 'token-protected' };
   }
-  return { ok: false, error: 'Autentikasi diperlukan (login sesi HttpOnly atau header X-Nova-Api-Key).' };
+
+  const hasPasscode = Boolean(String(env.NOVA_OWNER_PASSCODE || env.ZANDILA_WEB_TOKEN || '').trim());
+  if (isProductionLike(env) && (!hasPasscode && !requiredKey)) {
+    return {
+      ok: false,
+      failClosed: true,
+      statusCode: 503,
+      error: 'Mode fail-closed production aktif tetapi NOVA_OWNER_PASSCODE dan NOVA_API_ACCESS_TOKEN belum diatur di server.'
+    };
+  }
+  if (isProductionLike(env) && hasPasscode && !isSessionSecretConfigured(env) && !requiredKey) {
+    return {
+      ok: false,
+      failClosed: true,
+      statusCode: 503,
+      error: 'Mode fail-closed production aktif tetapi NOVA_SESSION_SECRET (min 16 karakter) belum diatur di server.'
+    };
+  }
+
+  return { ok: false, statusCode: 401, error: 'Autentikasi diperlukan (login sesi HttpOnly atau header X-Nova-Api-Key).' };
 }
 
 function resetRateLimitsForTest() {
@@ -257,6 +291,8 @@ function resetRateLimitsForTest() {
 module.exports = {
   getClientIp,
   hasRedis,
+  isFailClosed,
+  isStrictFailClosedRequired,
   checkServerlessRateLimit,
   checkDistributedRateLimit,
   consumeAccountQuota,

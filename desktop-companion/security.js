@@ -106,6 +106,7 @@ function createSecurityManager(baseStateDir) {
       'http://127.0.0.1'
     ],
     ollamaUrl: 'http://127.0.0.1:11434',
+    defaultOllamaModel: '',
     pilotEnabled: false
   };
 
@@ -120,6 +121,9 @@ function createSecurityManager(baseStateDir) {
       }
       if (typeof parsed.ollamaUrl === 'string' && parsed.ollamaUrl.trim()) {
         config.ollamaUrl = parsed.ollamaUrl.trim();
+      }
+      if (typeof parsed.defaultOllamaModel === 'string') {
+        config.defaultOllamaModel = parsed.defaultOllamaModel.trim();
       }
       if (typeof parsed.pilotEnabled === 'boolean') {
         config.pilotEnabled = parsed.pilotEnabled;
@@ -146,12 +150,12 @@ function createSecurityManager(baseStateDir) {
   const rateBuckets = new Map();
   const authFailBuckets = new Map();
 
-  function sanitizeDetail(detail) {
+  function sanitizeDetail(detail, maxLen = 680) {
     let s = String(detail || '');
     if (pairingToken) s = s.split(pairingToken).join('[REDACTED_TOKEN]');
     s = s.replace(/nova_[a-f0-9]{16,}/gi, '[REDACTED_TOKEN]');
     s = s.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]');
-    return s.slice(0, 420);
+    return s.slice(0, maxLen);
   }
 
   function logAudit(event) {
@@ -274,7 +278,7 @@ function createSecurityManager(baseStateDir) {
       tool,
       args: safeArgs,
       argsHash: stableHash(safeArgs),
-      preview: sanitizeDetail(preview),
+      preview: sanitizeDetail(preview, 900),
       createdAt: Date.now(),
       expiresAt: Date.now() + 5 * 60 * 1000
     };
@@ -372,6 +376,26 @@ function createSecurityManager(baseStateDir) {
     return cleanup;
   }
 
+  function collectUnixDescendants(rootPid) {
+    const descendants = [];
+    const queue = [Number(rootPid)];
+    const visited = new Set(queue);
+    while (queue.length) {
+      const pid = queue.shift();
+      let children = [];
+      try {
+        const out = execFileSync('ps', ['-o', 'pid=', '--ppid', String(pid)], { encoding: 'utf8', timeout: 1500 });
+        children = out.split(/\s+/).map(Number).filter(n => Number.isInteger(n) && n > 0 && !visited.has(n));
+      } catch (e) {}
+      for (const c of children) {
+        visited.add(c);
+        descendants.push(c);
+        queue.push(c);
+      }
+    }
+    return descendants.reverse();
+  }
+
   function triggerEmergencyStop(reason = 'Diaktifkan oleh pengguna') {
     emergencyHalted = true;
     pendingApprovals.clear();
@@ -393,7 +417,12 @@ function createSecurityManager(baseStateDir) {
               try { child.kill('SIGKILL'); } catch (e2) {}
             }
           } else {
-            try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { child.kill('SIGKILL'); }
+            const desc = collectUnixDescendants(child.pid);
+            for (const dPid of desc) {
+              try { process.kill(dPid, 'SIGKILL'); } catch (e) {}
+            }
+            try { process.kill(-child.pid, 'SIGKILL'); } catch (e) {}
+            try { child.kill('SIGKILL'); } catch (e) {}
           }
           killedChildren++;
         }

@@ -122,9 +122,9 @@ async function handler(req, res) {
 
   const access = checkOptionalApiAccess(req, process.env);
   if (!access.ok) {
-    res.statusCode = 401;
+    res.statusCode = access.statusCode || 401;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ ok: false, error: access.error }));
+    res.end(JSON.stringify({ ok: false, failClosed: Boolean(access.failClosed), error: access.error }));
     return;
   }
 
