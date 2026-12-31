@@ -40,7 +40,11 @@ function isFailClosed(env = process.env) {
 }
 
 async function redisPipeline(commands, env = process.env, fetchImpl = fetch) {
-  const url = String(env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '') + '/pipeline';
+  const rawUrl = String(env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
+  if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/i.test(rawUrl)) {
+    throw new Error('Format UPSTASH_REDIS_REST_URL tidak valid (wajib URL https:// dari tab REST API Upstash).');
+  }
+  const url = rawUrl + '/pipeline';
   const token = String(env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 2200);
@@ -54,12 +58,12 @@ async function redisPipeline(commands, env = process.env, fetchImpl = fetch) {
     if (!resp.ok) throw new Error('Redis HTTP ' + resp.status);
     const out = await resp.json();
     if (!Array.isArray(out) || out.length !== commands.length) {
-      throw new Error('Respons pipeline Redis tidak valid (panjang tidak cocok).');
+      throw new Error('Respons pipeline Redis tidak valid.');
     }
     for (let i = 0; i < out.length; i++) {
       const item = out[i];
       if (!item || typeof item !== 'object' || item.error) {
-        throw new Error('Command Redis #' + (i + 1) + ' gagal: ' + String(item?.error || 'null response'));
+        throw new Error('Command Redis #' + (i + 1) + ' gagal.');
       }
     }
     return out;
@@ -106,7 +110,7 @@ async function checkDistributedRateLimit(req, { scope = 'api', limit = 30, windo
           failClosed: true,
           backend: 'upstash-redis',
           retryAfterSec: 15,
-          error: 'Layanan rate-limit terdistribusi sedang tidak tersedia (fail-closed): ' + String(e.message || e)
+          error: 'Layanan rate-limit terdistribusi sedang tidak tersedia (fail-closed).'
         };
       }
     }
@@ -156,7 +160,7 @@ async function consumeAccountQuota(req, { userId = null, estimatedTokens = 1500,
           allowed: false,
           failClosed: true,
           backend: 'upstash-redis',
-          error: 'Layanan kuota terdistribusi gagal (fail-closed): ' + String(e.message || e)
+          error: 'Layanan kuota terdistribusi gagal (fail-closed).'
         };
       }
     }
@@ -210,7 +214,7 @@ async function getAccountQuotaStatus(req, userId = null, env = process.env, fetc
         ok: false,
         failClosed: true,
         backend: 'upstash-redis',
-        error: 'Gagal membaca status kuota dari Redis: ' + String(e.message || e),
+        error: 'Gagal membaca status kuota dari Redis (periksa format UPSTASH_REDIS_REST_URL https:// dan token REST API).',
         maxCalls,
         maxTokens,
         maxAgentRuns
