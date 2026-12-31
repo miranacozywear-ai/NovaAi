@@ -8,6 +8,7 @@
 const { routeModel, ROUTING_POLICIES } = require('../lib/router');
 const { createAgentPlan, executeCloudStep, verifyExecution, CLOUD_TOOLS, LOCAL_TOOLS, SENSITIVE_TOOLS } = require('../lib/agent');
 const { getApiKey } = require('../lib/gemini');
+const { checkServerlessRateLimit, checkOptionalApiAccess } = require('../lib/guard');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -66,7 +67,7 @@ async function handler(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Nova-Api-Key, Authorization');
 
   const method = String(req.method || 'GET').toUpperCase();
   if (method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
@@ -91,6 +92,23 @@ async function handler(req, res) {
     res.statusCode = 405;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({ ok: false, error: 'Metode HTTP tidak didukung.' }));
+    return;
+  }
+
+  const access = checkOptionalApiAccess(req, process.env);
+  if (!access.ok) {
+    res.statusCode = 401;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: access.error }));
+    return;
+  }
+
+  const rl = checkServerlessRateLimit(req, { scope: 'agent', limit: 30, windowMs: 60000 });
+  if (!rl.allowed) {
+    res.statusCode = 429;
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: 'Batas permintaan /api/agent tercapai (30/menit). Coba lagi sebentar.' }));
     return;
   }
 

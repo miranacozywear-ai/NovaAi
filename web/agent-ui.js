@@ -11,15 +11,24 @@
     POLICY: 'nova_routing_policy_v1',
     MEMORY: 'nova_long_term_memory_v1',
     COMPANION_URL: 'nova_companion_url_v1',
-    COMPANION_TOKEN: 'nova_companion_token_v1'
+    COMPANION_TOKEN_SESSION: 'nova_companion_token_session_v2',
+    LEGACY_TOKEN_LOCAL: 'nova_companion_token_v1'
   };
+
+  // Security hygiene: immediately purge any legacy token from persistent localStorage!
+  try { localStorage.removeItem(KEYS.LEGACY_TOKEN_LOCAL); } catch (e) {}
+
+  const SESSION_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : ('sess-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
 
   const state = {
     open: false,
     tab: 'agent',
     policy: localStorage.getItem(KEYS.POLICY) || 'auto',
     companionUrl: localStorage.getItem(KEYS.COMPANION_URL) || 'http://127.0.0.1:47821',
-    companionToken: localStorage.getItem(KEYS.COMPANION_TOKEN) || '',
+    companionToken: (function () { try { return sessionStorage.getItem(KEYS.COMPANION_TOKEN_SESSION) || ''; } catch (e) { return ''; } })(),
+    lnaPermission: 'unknown', // 'granted' | 'prompt' | 'denied' | 'revoked' | 'unsupported' | 'unknown'
     companionConnected: false,
     companionHalted: false,
     diagnostics: null,
@@ -34,6 +43,32 @@
     running: false,
     aborted: false
   };
+
+  async function probeLocalNetworkPermission() {
+    if (!navigator.permissions || typeof navigator.permissions.query !== 'function') {
+      state.lnaPermission = 'unsupported';
+      return state.lnaPermission;
+    }
+    try {
+      const status = await navigator.permissions.query({ name: 'local-network-access' });
+      const prev = state.lnaPermission;
+      state.lnaPermission = (prev === 'granted' && status.state === 'denied') ? 'revoked' : status.state;
+      status.onchange = () => {
+        const wasGranted = state.lnaPermission === 'granted';
+        state.lnaPermission = (wasGranted && status.state === 'denied') ? 'revoked' : status.state;
+        if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
+          state.companionConnected = false;
+          state.diagnostics = null;
+          updateHeaderBadge();
+        }
+        if (state.open) renderHub();
+      };
+      return state.lnaPermission;
+    } catch (e) {
+      state.lnaPermission = 'unsupported';
+      return state.lnaPermission;
+    }
+  }
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -70,16 +105,32 @@
 
   async function apiCompanion(path, { method = 'GET', body = null } = {}) {
     if (!state.companionToken) throw new Error('Pairing Token Desktop Companion belum diisi.');
+    if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
+      throw new Error('Izin Local Network Access ditolak/dicabut oleh browser. Aktifkan kembali di Pengaturan Situs browser.');
+    }
     const url = state.companionUrl.replace(/\/+$/, '') + path;
     const opts = {
       method,
-      headers: { 'X-Nova-Token': state.companionToken }
+      headers: {
+        'X-Nova-Token': state.companionToken,
+        'X-Nova-Session': SESSION_ID,
+        'X-Nova-User': 'owner'
+      }
     };
     if (body !== null) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
-    const resp = await fetch(url, opts);
+    let resp;
+    try {
+      resp = await fetch(url, opts);
+    } catch (netErr) {
+      await probeLocalNetworkPermission();
+      if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
+        throw new Error('Browser memblokir akses jaringan lokal (Local Network Access: ' + state.lnaPermission + '). Izinkan di ikon gembok/Site Settings.');
+      }
+      throw new Error('Tidak dapat menjangkau Desktop Companion di ' + state.companionUrl + '. Pastikan "npm start" berjalan dan izin Local Network Access diizinkan.');
+    }
     const json = await resp.json().catch(() => ({ ok: false, error: 'Respons Companion tidak valid.' }));
     if (!resp.ok || !json.ok) throw new Error(json.error || ('Companion HTTP ' + resp.status));
     return json;
@@ -571,13 +622,29 @@
 
   function renderDeviceTab(body) {
     const d = state.diagnostics;
+    const lnaMap = {
+      granted: ['risk-low', 'Izin Local Network: Diizinkan'],
+      prompt: ['risk-medium', 'Izin Local Network: Menunggu Konfirmasi'],
+      denied: ['risk-high', 'Izin Local Network: Ditolak Browser'],
+      revoked: ['risk-high', 'Izin Local Network: Dicabut'],
+      unsupported: ['', 'Izin Local Network: Ditangani Browser'],
+      unknown: ['', 'Izin Local Network: Memeriksa']
+    };
+    const [lnaCls, lnaLabel] = lnaMap[state.lnaPermission] || lnaMap.unknown;
     body.innerHTML = `
       <div class="nh-card">
         <div class="nh-card-head">
           <span>Koneksi NOVA Desktop Companion</span>
           <span class="nh-tag ${state.companionConnected ? 'risk-low' : 'risk-medium'}">${state.companionConnected ? 'TERHUBUNG' : 'TERPUTUS'}</span>
         </div>
-        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Jalankan <code>npm start</code> di folder <code>desktop-companion</code> lalu tempel Pairing Token.</div>
+        <div class="nh-row">
+          <span class="nh-tag ${lnaCls}">${esc(lnaLabel)}</span>
+          <span class="nh-tag">Token: Session-Only (Non-localStorage)</span>
+        </div>
+        ${(state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') ? `
+          <div class="nh-output" style="color:#ef4444;">Akses Local Network ditolak/dicabut oleh browser. Buka ikon pengaturan situs di bilah alamat browser → izinkan <strong>Local Network Access</strong>, lalu klik Hubungkan lagi.</div>
+        ` : ''}
+        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Token hanya disimpan di memori sesi tab (<code>sessionStorage</code>), tidak di <code>localStorage</code> dan tidak pernah dikirim ke cloud.</div>
         <input class="nh-input" id="nhCompUrl" value="${esc(state.companionUrl)}" placeholder="http://127.0.0.1:47821" />
         <input class="nh-input" id="nhCompToken" type="password" value="${esc(state.companionToken)}" placeholder="Tempel Pairing Token (nova_...)" />
         <div class="nh-row">
@@ -608,7 +675,8 @@
       state.companionUrl = document.getElementById('nhCompUrl').value.trim() || 'http://127.0.0.1:47821';
       state.companionToken = document.getElementById('nhCompToken').value.trim();
       localStorage.setItem(KEYS.COMPANION_URL, state.companionUrl);
-      localStorage.setItem(KEYS.COMPANION_TOKEN, state.companionToken);
+      try { sessionStorage.setItem(KEYS.COMPANION_TOKEN_SESSION, state.companionToken); } catch (e) {}
+      await probeLocalNetworkPermission();
       msg.textContent = 'Menghubungkan ke 127.0.0.1…';
       try {
         await refreshCompanion(false);
@@ -619,7 +687,7 @@
       state.companionToken = '';
       state.companionConnected = false;
       state.diagnostics = null;
-      localStorage.removeItem(KEYS.COMPANION_TOKEN);
+      try { sessionStorage.removeItem(KEYS.COMPANION_TOKEN_SESSION); } catch (e) {}
       updateHeaderBadge();
       renderHub();
     });
@@ -638,7 +706,7 @@
         const r = await apiCompanion('/api/auth/revoke', { method: 'POST' });
         state.companionToken = '';
         state.companionConnected = false;
-        localStorage.removeItem(KEYS.COMPANION_TOKEN);
+        try { sessionStorage.removeItem(KEYS.COMPANION_TOKEN_SESSION); } catch (e) {}
         alert(r.message);
         updateHeaderBadge();
         renderHub();
@@ -818,6 +886,7 @@
 
   window.addEventListener('DOMContentLoaded', () => {
     injectEntryButtons();
+    probeLocalNetworkPermission();
     refreshCompanion(true);
   });
 })();

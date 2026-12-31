@@ -60,7 +60,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
       res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Nova-Token');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Nova-Token, X-Nova-Session, X-Nova-User');
     if (String(req.headers['access-control-request-private-network'] || '').toLowerCase() === 'true') {
       res.setHeader('Access-Control-Allow-Private-Network', 'true');
     }
@@ -102,6 +102,8 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
     }
 
     const abortHandle = security.registerAbortController();
+    const sessionId = String(req.headers['x-nova-session'] || 'default').slice(0, 96);
+    const userId = String(req.headers['x-nova-user'] || 'owner').slice(0, 64);
     try {
       if (req.method === 'GET' && urlPath === '/api/diagnostics') {
         const diag = await runDiagnostics(security, fetchImpl);
@@ -158,7 +160,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
         const args = (body.args && typeof body.args === 'object') ? body.args : {};
         const preview = buildPreview(tool, args, security);
         const sensitive = SENSITIVE_TOOLS.has(tool);
-        const ticket = sensitive ? security.createApprovalTicket(tool, args, preview) : null;
+        const ticket = sensitive ? security.createApprovalTicket(tool, args, preview, { userId, sessionId }) : null;
         return sendJson(res, 200, {
           ok: true,
           data: {
@@ -182,8 +184,8 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
               error: 'Tindakan sensitif memerlukan persetujuan eksplisit pengguna (Preview -> Approval).'
             });
           }
-          // Rejects replay AND rejects post-approval argument tampering!
-          const ticket = security.consumeApprovalTicket(body.approvalId, tool, args);
+          // Rejects replay, wrong user/session, expired tickets, AND post-approval argument tampering!
+          const ticket = security.consumeApprovalTicket(body.approvalId, tool, args, { userId, sessionId });
           args = ticket.args;
         }
         const result = await executeLocalTool(tool, args, security, scheduler, fetchImpl, { signal: abortHandle.signal });
@@ -209,6 +211,8 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
 
 if (require.main === module) {
   const { server, security } = createCompanionServer();
+  const showToken = process.argv.includes('--show-token');
+  const tok = security.getPairingToken();
   server.listen(PORT, HOST, () => {
     console.log('');
     console.log('==============================================================');
@@ -217,8 +221,8 @@ if (require.main === module) {
     console.log(`  URL          : http://${HOST}:${PORT}`);
     console.log(`  Allowed Dirs : ${security.config.allowedDirs.join(', ')}`);
     console.log(`  Token File   : ${security.stateDir}\\token.secret`);
-    console.log(`  Pairing Token: ${security.getPairingToken()}`);
-    console.log('  Security     : Bound strictly to 127.0.0.1 (not exposed to internet)');
+    console.log(`  Pairing Token: ${showToken ? tok : (tok.slice(0, 9) + '…' + tok.slice(-4) + ' (gunakan --show-token atau baca token.secret)')}`);
+    console.log('  Security     : Bound strictly to 127.0.0.1 (exact CORS + PNA)');
     console.log('==============================================================');
     console.log('');
   });

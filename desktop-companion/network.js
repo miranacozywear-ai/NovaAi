@@ -10,9 +10,9 @@
 const os = require('os');
 const { execFile } = require('child_process');
 
-function runCmd(file, args, { timeout = 8000, signal } = {}) {
+function runCmd(file, args, { timeout = 8000, signal, registerChild } = {}) {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout, windowsHide: true, signal }, (err, stdout, stderr) => {
+    const child = execFile(file, args, { timeout, windowsHide: true, signal }, (err, stdout, stderr) => {
       resolve({
         ok: !err,
         stdout: String(stdout || ''),
@@ -20,6 +20,7 @@ function runCmd(file, args, { timeout = 8000, signal } = {}) {
         error: err ? String(err.message || err) : null
       });
     });
+    if (typeof registerChild === 'function') registerChild(child);
   });
 }
 

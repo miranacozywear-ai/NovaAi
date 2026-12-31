@@ -3,6 +3,7 @@
 // Nova AI + Zandila Dual-Mode Backend (Auto-detects Google Sheets DB when configured)
 const crypto = require('crypto');
 const { getServiceAccountConfig, readCatalog, appendFeedbackRow, readFeedbackRows } = require('../lib/sheets');
+const { checkServerlessRateLimit } = require('../lib/guard');
 const {
   TTS_VOICES,
   DEFAULT_MODELS,
@@ -618,6 +619,15 @@ async function handler(req, res) {
     res.statusCode = 405;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({ ok: false, error: 'Metode HTTP tidak didukung.' }));
+    return;
+  }
+
+  const rl = checkServerlessRateLimit(req, { scope: 'zandila', limit: 45, windowMs: 60000 });
+  if (!rl.allowed) {
+    res.statusCode = 429;
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: 'Terlalu banyak permintaan dalam 1 menit. Tunggu beberapa detik.' }));
     return;
   }
 

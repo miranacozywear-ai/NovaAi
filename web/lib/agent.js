@@ -127,8 +127,51 @@ function safeEvaluateMath(expr) {
   return result;
 }
 
+const TOOL_SCHEMAS = Object.freeze({
+  'web.search': { allowedKeys: ['query'], maxLen: { query: 400 } },
+  'compute.math': { allowedKeys: ['expression', 'expr'], maxLen: { expression: 120, expr: 120 } },
+  'reasoning.synthesize': { allowedKeys: ['instruction'], maxLen: { instruction: 1500 } },
+  'system.diagnostics': { allowedKeys: [] },
+  'network.diagnostics': { allowedKeys: [] },
+  'ollama.status': { allowedKeys: [] },
+  'files.list': { allowedKeys: ['path'], maxLen: { path: 260 } },
+  'files.read': { allowedKeys: ['path'], maxLen: { path: 260 } },
+  'files.write': { allowedKeys: ['path', 'content'], maxLen: { path: 260, content: 120000 } },
+  'files.delete': { allowedKeys: ['path'], maxLen: { path: 260 } },
+  'apps.open': { allowedKeys: ['app', 'target'], maxLen: { app: 32, target: 400 } },
+  'scheduler.list': { allowedKeys: [] },
+  'scheduler.add': { allowedKeys: ['name', 'intervalMinutes', 'action'], maxLen: { name: 80, action: 40 } },
+  'scheduler.remove': { allowedKeys: ['id'], maxLen: { id: 40 } },
+  'pilot.inspectScreen': { allowedKeys: [] },
+  'pilot.screenshot': { allowedKeys: [] },
+  'pilot.action': { allowedKeys: ['kind', 'windowTitle'], maxLen: { kind: 32, windowTitle: 80 } }
+});
+
 /**
- * Enforces non-bypassable server-side security policy on every planned step.
+ * Strict server-side schema sanitizer & validator (prevents prompt-injected extra args or oversize payloads).
+ */
+function validateToolArgsSchema(tool, rawArgs) {
+  const schema = TOOL_SCHEMAS[tool];
+  if (!schema) throw new Error('Tool tidak diizinkan oleh kebijakan server: ' + tool);
+  const src = (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) ? rawArgs : {};
+  const clean = {};
+  for (const key of schema.allowedKeys) {
+    if (src[key] === undefined || src[key] === null) continue;
+    if (key === 'intervalMinutes') {
+      const n = Number(src[key]);
+      if (!Number.isFinite(n) || n < 1 || n > 10080) throw new Error('intervalMinutes harus antara 1 dan 10080.');
+      clean[key] = Math.round(n);
+    } else {
+      const val = String(src[key]);
+      const max = (schema.maxLen && schema.maxLen[key]) || 400;
+      clean[key] = val.slice(0, max);
+    }
+  }
+  return clean;
+}
+
+/**
+ * Enforces non-bypassable server-side security policy & schema validation on every planned step.
  */
 function hardenStep(rawStep, idx, companionConnected) {
   const tool = String(rawStep?.tool || 'reasoning.synthesize').trim();
@@ -139,6 +182,8 @@ function hardenStep(rawStep, idx, companionConnected) {
   const risk = sensitive
     ? (safeTool === 'files.delete' ? 'high' : 'medium')
     : (isLocal ? 'low' : 'low');
+  let validatedArgs = {};
+  try { validatedArgs = validateToolArgsSchema(safeTool, rawStep?.args); } catch (e) { validatedArgs = {}; }
 
   const role = ['planner', 'researcher', 'analyst', 'executor', 'verifier'].includes(rawStep?.agentRole)
     ? rawStep.agentRole
@@ -152,7 +197,7 @@ function hardenStep(rawStep, idx, companionConnected) {
     roleContract: AGENT_ROLE_CONTRACTS[role] || AGENT_ROLE_CONTRACTS.analyst,
     target: isLocal ? 'desktop-companion' : 'cloud',
     tool: safeTool,
-    args: (rawStep?.args && typeof rawStep.args === 'object' && !Array.isArray(rawStep.args)) ? rawStep.args : {},
+    args: validatedArgs,
     riskLevel: risk,
     requiresApproval: sensitive || Boolean(rawStep?.requiresApproval),
     needsCompanion: isLocal,
@@ -335,7 +380,10 @@ async function createAgentPlan({
 async function executeCloudStep({ step, goal = '', priorEvidence = [], memories = [], modelId = '' } = {}, env = process.env, fetchImpl = fetch) {
   const t0 = Date.now();
   const tool = String(step?.tool || 'reasoning.synthesize');
-  const args = (step?.args && typeof step.args === 'object') ? step.args : {};
+  if (!CLOUD_TOOLS.has(tool)) {
+    throw new Error('Otorisasi server menolak tool non-cloud pada executeCloudStep: ' + tool);
+  }
+  const args = validateToolArgsSchema(tool, step?.args);
 
   if (tool === 'compute.math') {
     const expr = String(args.expression || args.expr || goal || '').trim();
@@ -444,6 +492,8 @@ module.exports = {
   SENSITIVE_TOOLS,
   CLOUD_TOOLS,
   LOCAL_TOOLS,
+  TOOL_SCHEMAS,
+  validateToolArgsSchema,
   safeEvaluateMath,
   hardenStep,
   createAgentPlan,

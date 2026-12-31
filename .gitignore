@@ -27,3 +27,5 @@ Thumbs.db
 .nova-companion/
 *.secret
 audit.jsonl
+.vercel
+.env*

@@ -6,10 +6,12 @@ const os = require('os');
 const path = require('path');
 
 const { routeModel } = require('../web/lib/router');
-const { safeEvaluateMath, hardenStep, createAgentPlan } = require('../web/lib/agent');
+const { safeEvaluateMath, hardenStep, createAgentPlan, validateToolArgsSchema, executeCloudStep } = require('../web/lib/agent');
+const { checkServerlessRateLimit, checkOptionalApiAccess, resetRateLimitsForTest } = require('../web/lib/guard');
 const agentApi = require('../web/api/agent');
 const zandilaApi = require('../web/api/zandila');
 const { createCompanionServer } = require('../desktop-companion/server');
+const { spawn } = require('child_process');
 
 async function runTests() {
   let passed = 0;
@@ -219,18 +221,74 @@ async function runTests() {
       assert.ok(!JSON.stringify(j.data).includes(token));
     });
 
-    await test('CORS + Private Network Access (PNA) allows Vercel Preview & Prod origins', async () => {
-      const r = await fetch(baseUrl + '/api/diagnostics', {
+    await test('CORS + Private Network Access (PNA) allows ONLY official Prod & team Preview origins, blocks lookalikes', async () => {
+      const okPreview = await fetch(baseUrl + '/api/diagnostics', {
         method: 'OPTIONS',
         headers: {
-          'Origin': 'https://novaai-web-omega-preview123.vercel.app',
+          'Origin': 'https://novaai-2cpj36hm5-miranacozywear-3835.vercel.app',
           'Access-Control-Request-Method': 'GET',
           'Access-Control-Request-Private-Network': 'true'
         }
       });
-      assert.strictEqual(r.status, 204);
-      assert.strictEqual(r.headers.get('access-control-allow-private-network'), 'true');
-      assert.strictEqual(r.headers.get('access-control-allow-origin'), 'https://novaai-web-omega-preview123.vercel.app');
+      assert.strictEqual(okPreview.status, 204);
+      assert.strictEqual(okPreview.headers.get('access-control-allow-private-network'), 'true');
+      assert.strictEqual(okPreview.headers.get('access-control-allow-origin'), 'https://novaai-2cpj36hm5-miranacozywear-3835.vercel.app');
+
+      // Third-party lookalike Vercel app MUST be rejected!
+      const evilLookalike = await fetch(baseUrl + '/api/diagnostics', {
+        method: 'OPTIONS',
+        headers: { 'Origin': 'https://novaai-evil-attacker.vercel.app', 'Access-Control-Request-Method': 'GET' }
+      });
+      assert.strictEqual(evilLookalike.status, 403);
+    });
+
+    await test('Approval Ticket bound to User + Session rejects cross-session redemption', async () => {
+      const p = await (await fetch(baseUrl + '/api/tools/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token, 'X-Nova-Session': 'sess-A', 'X-Nova-User': 'owner' },
+        body: JSON.stringify({ tool: 'files.write', args: { path: 'sess-bound.txt', content: 'hi' } })
+      })).json();
+      assert.strictEqual(p.ok, true);
+
+      const hijack = await (await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token, 'X-Nova-Session': 'sess-B', 'X-Nova-User': 'owner' },
+        body: JSON.stringify({ tool: 'files.write', approved: true, approvalId: p.data.approvalId })
+      })).json();
+      assert.strictEqual(hijack.ok, false);
+      assert.match(hijack.error, /user\/sesi/i);
+    });
+
+    await test('Emergency Stop actively kills running child processes & stops schedules', async () => {
+      const dummyChild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { windowsHide: true });
+      security.registerChildProcess(dummyChild);
+      const stopRes = await (await fetch(baseUrl + '/api/emergency-stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ reason: 'Uji kill child process' })
+      })).json();
+      assert.strictEqual(stopRes.ok, true);
+      assert.ok(stopRes.data.killedChildren >= 1);
+      await fetch(baseUrl + '/api/resume', { method: 'POST', headers: { 'X-Nova-Token': token } });
+    });
+
+    await test('Offline zero-cloud-traffic test: Ollama local chat sends 0 bytes to cloud', async () => {
+      let cloudCalls = 0;
+      const isolatedFetch = async (url) => {
+        if (!String(url).startsWith('http://127.0.0.1:11434')) {
+          cloudCalls++;
+          throw new Error('CLOUD_TRAFFIC_LEAK_DETECTED: ' + url);
+        }
+        if (String(url).endsWith('/api/tags')) {
+          return { ok: true, json: async () => ({ models: [{ name: 'gemma3:4b' }] }) };
+        }
+        return { ok: true, json: async () => ({ message: { content: 'Jawaban 100% lokal Ollama offline.' } }) };
+      };
+      const { runOllamaChat } = require('../desktop-companion/tools');
+      const res = await runOllamaChat({ model: 'gemma3:4b', prompt: 'Halo offline' }, isolatedFetch);
+      assert.strictEqual(res.ok, true);
+      assert.strictEqual(res.provider, 'ollama');
+      assert.strictEqual(cloudCalls, 0);
     });
 
     await test('Approval Replay Attack is BLOCKED and audited', async () => {
@@ -363,6 +421,29 @@ async function runTests() {
     const r = await zandilaApi.handleRpc({ fn: 'tanyaZandila', args: [{ question: 'Siapa yang membuat Nova AI?' }] }, {});
     assert.strictEqual(r.ok, true);
     assert.match(r.data.summary, /Adam Putra Aryadi/);
+  });
+
+  console.log('\n=== 5. Strict Schema Validation & Public API Guard Tests ===');
+  await test('validateToolArgsSchema strips injected keys & rejects unlisted tools', () => {
+    const clean = validateToolArgsSchema('files.read', { path: 'ok.txt', bypassApproval: true, cmd: 'whoami' });
+    assert.deepStrictEqual(clean, { path: 'ok.txt' });
+    assert.throws(() => validateToolArgsSchema('shell.exec', { cmd: 'whoami' }), /tidak diizinkan/i);
+  });
+
+  await test('executeCloudStep rejects non-cloud local tools server-side', async () => {
+    await assert.rejects(() => executeCloudStep({ step: { tool: 'files.delete', args: { path: 'a.txt' } } }, {}), /menolak tool non-cloud/i);
+  });
+
+  await test('Public API rate limiter & optional access-token guard enforce limits', () => {
+    resetRateLimitsForTest();
+    const fakeReq = { headers: { 'x-forwarded-for': '203.0.113.9' } };
+    for (let i = 0; i < 30; i++) {
+      assert.strictEqual(checkServerlessRateLimit(fakeReq, { scope: 'agent', limit: 30 }).allowed, true);
+    }
+    assert.strictEqual(checkServerlessRateLimit(fakeReq, { scope: 'agent', limit: 30 }).allowed, false);
+
+    assert.strictEqual(checkOptionalApiAccess({ headers: {} }, { NOVA_API_ACCESS_TOKEN: 'secret123' }).ok, false);
+    assert.strictEqual(checkOptionalApiAccess({ headers: { 'x-nova-api-key': 'secret123' } }, { NOVA_API_ACCESS_TOKEN: 'secret123' }).ok, true);
   });
 
   console.log(`\nALL ${passed} TESTS PASSED!\n`);

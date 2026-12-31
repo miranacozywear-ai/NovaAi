@@ -43,7 +43,13 @@ const FORBIDDEN_PATH_PATTERNS = [
   /^\/root(\/|$)/i
 ];
 
-const VERCEL_PREVIEW_RE = /^https:\/\/novaai(?:-[a-z0-9-]+)?\.vercel\.app$/i;
+// Strict exact-origin allowlist + team-scoped official NOVA AI Vercel Preview pattern ONLY
+const EXACT_ALLOWED_ORIGINS = new Set([
+  'https://novaai-web-omega.vercel.app',
+  'http://localhost',
+  'http://127.0.0.1'
+]);
+const TEAM_PREVIEW_ORIGIN_RE = /^https:\/\/novaai-[a-z0-9]{9}-miranacozywear-3835\.vercel\.app$/i;
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -134,6 +140,7 @@ function createSecurityManager(baseStateDir) {
   const pendingApprovals = new Map();
   const consumedApprovals = new Set();
   const activeAbortControllers = new Set();
+  const activeChildren = new Set();
   const rateBuckets = new Map();
   const authFailBuckets = new Map();
 
@@ -203,11 +210,10 @@ function createSecurityManager(baseStateDir) {
   function isOriginAllowed(origin) {
     if (!origin) return true;
     const clean = String(origin).trim().toLowerCase();
-    if (VERCEL_PREVIEW_RE.test(clean)) return true;
-    return config.allowedOrigins.some(o => {
-      const target = String(o).toLowerCase();
-      return clean === target || clean.startsWith(target + ':');
-    });
+    if (EXACT_ALLOWED_ORIGINS.has(clean)) return true;
+    if (/^http:\/\/(?:localhost|127\.0\.0\.1):\d{2,5}$/i.test(clean)) return true;
+    if (TEAM_PREVIEW_ORIGIN_RE.test(clean)) return true;
+    return config.allowedOrigins.some(o => clean === String(o).trim().toLowerCase());
   }
 
   function verifyToken(reqToken) {
@@ -253,12 +259,16 @@ function createSecurityManager(baseStateDir) {
     return realTarget;
   }
 
-  function createApprovalTicket(tool, args, preview) {
+  function createApprovalTicket(tool, args, preview, { userId = 'owner', sessionId = 'default' } = {}) {
     if (emergencyHalted) throw new Error('Emergency Stop aktif. Eksekusi diblokir sampai diaktifkan kembali.');
     const safeArgs = (args && typeof args === 'object' && !Array.isArray(args)) ? JSON.parse(JSON.stringify(args)) : {};
-    const id = 'APR-' + crypto.randomBytes(5).toString('hex').toUpperCase();
+    const safeUser = String(userId || 'owner').slice(0, 64);
+    const safeSession = String(sessionId || 'default').slice(0, 96);
+    const id = 'APR-' + crypto.randomBytes(6).toString('hex').toUpperCase();
     const ticket = {
       id,
+      userId: safeUser,
+      sessionId: safeSession,
       tool,
       args: safeArgs,
       argsHash: stableHash(safeArgs),
@@ -267,13 +277,16 @@ function createSecurityManager(baseStateDir) {
       expiresAt: Date.now() + 5 * 60 * 1000
     };
     pendingApprovals.set(id, ticket);
-    logAudit({ action: 'approval.created', tool, status: 'pending', detail: preview });
+    logAudit({ action: 'approval.created', tool, status: 'pending', detail: `[${safeUser}/${safeSession.slice(0, 8)}] ${preview}` });
     return ticket;
   }
 
-  function consumeApprovalTicket(approvalId, expectedTool, submittedArgs = null) {
+  function consumeApprovalTicket(approvalId, expectedTool, submittedArgs = null, { userId = 'owner', sessionId = 'default' } = {}) {
     if (emergencyHalted) throw new Error('Emergency Stop aktif. Semua eksekusi dihentikan.');
     const id = String(approvalId || '');
+    const safeUser = String(userId || 'owner').slice(0, 64);
+    const safeSession = String(sessionId || 'default').slice(0, 96);
+
     if (consumedApprovals.has(id)) {
       logAudit({ action: 'security.approval_replay_blocked', tool: expectedTool, status: 'blocked', detail: 'Replay tiket terdeteksi: ' + id });
       throw new Error('Tiket persetujuan sudah pernah digunakan (approval replay diblokir).');
@@ -286,6 +299,10 @@ function createSecurityManager(baseStateDir) {
     if (Date.now() > ticket.expiresAt) {
       pendingApprovals.delete(id);
       throw new Error('Tiket persetujuan sudah kedaluwarsa (batas 5 menit).');
+    }
+    if (ticket.userId !== safeUser || ticket.sessionId !== safeSession) {
+      logAudit({ action: 'security.approval_session_mismatch', tool: expectedTool, status: 'blocked', detail: `Sesi/user tidak cocok pada tiket ${id}` });
+      throw new Error('Tiket persetujuan tidak terikat pada user/sesi ini — eksekusi ditolak.');
     }
     if (expectedTool && ticket.tool !== expectedTool) {
       logAudit({ action: 'security.approval_tool_mismatch', tool: expectedTool, status: 'blocked', detail: `Ticket tool ${ticket.tool} != ${expectedTool}` });
@@ -344,6 +361,15 @@ function createSecurityManager(baseStateDir) {
     };
   }
 
+  function registerChildProcess(child) {
+    if (!child) return () => {};
+    activeChildren.add(child);
+    const cleanup = () => activeChildren.delete(child);
+    child.once('exit', cleanup);
+    child.once('error', cleanup);
+    return cleanup;
+  }
+
   function triggerEmergencyStop(reason = 'Diaktifkan oleh pengguna') {
     emergencyHalted = true;
     pendingApprovals.clear();
@@ -352,8 +378,20 @@ function createSecurityManager(baseStateDir) {
       try { ac.abort('Emergency Stop'); abortedInFlight++; } catch (e) {}
     }
     activeAbortControllers.clear();
-    logAudit({ action: 'emergency.stop', status: 'halted', detail: `${reason} (${abortedInFlight} proses aktif dihentikan)` });
-    return { halted: true, abortedInFlight, reason };
+
+    let killedChildren = 0;
+    for (const child of activeChildren) {
+      try {
+        if (!child.killed) {
+          child.kill('SIGKILL');
+          killedChildren++;
+        }
+      } catch (e) {}
+    }
+    activeChildren.clear();
+
+    logAudit({ action: 'emergency.stop', status: 'halted', detail: `${reason} (${abortedInFlight} request & ${killedChildren} child process dihentikan)` });
+    return { halted: true, abortedInFlight, killedChildren, reason };
   }
 
   function resumeFromEmergencyStop() {
@@ -383,6 +421,7 @@ function createSecurityManager(baseStateDir) {
     createRollbackSnapshot,
     executeRollback,
     registerAbortController,
+    registerChildProcess,
     triggerEmergencyStop,
     resumeFromEmergencyStop,
     logAudit,
