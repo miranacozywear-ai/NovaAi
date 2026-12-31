@@ -1069,7 +1069,7 @@
                 usedProvider = 'ollama:' + (oRes?.data?.model || state.diagnostics.ollama.models[0]);
               } catch (ollamaErr) {
                 const grounded = window.NOVA_CHAT_INTENT?.buildEvidenceGroundedAnalysis
-                  ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(goal, priorEvidence)
+                  ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(goal, priorEvidence, { contextText: (step.args?.instruction || '') + ' ' + goal })
                   : '';
                 if (grounded) {
                   synthesized = grounded;

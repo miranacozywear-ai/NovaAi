@@ -275,7 +275,7 @@
             target: isStrictOffline ? 'ollama-local' : 'cloud',
             tool: isStrictOffline ? 'ollama.chat' : 'reasoning.synthesize',
             args: {
-              instruction: `Susun jadwal pekerjaan yang konkret untuk ${schedTime.dateReadable} (zona waktu WIB) HANYA berdasarkan daftar tugas & jam yang disampaikan pengguna: "${followUp.details}". DILARANG mengarang rapat atau tugas fiktif. Format rapi dengan blok waktu WIB dan urutan prioritas.`,
+              instruction: `Permintaan awal: "${followUp.prevGoal}". Susun jadwal pekerjaan yang konkret untuk ${schedTime.dateReadable} (${schedTime.label || 'WIB'}) HANYA berdasarkan daftar tugas & jam yang disampaikan pengguna: "${followUp.details}". DILARANG mengarang rapat atau tugas fiktif. Format rapi dengan blok waktu WIB dan urutan prioritas.`,
               prompt: `Susun jadwal pekerjaan ${schedTime.dateReadable} WIB HANYA berdasarkan tugas ini (jangan mengarang): ${followUp.details}`
             },
             contentFromPriorStep: false,
@@ -809,9 +809,10 @@
     }
 
     if (!sections.length) {
-      const norm = normalizeIndonesian(goal);
+      const refText = String(opts.contextText || goal || '');
+      const norm = normalizeIndonesian(refText);
       if (/\b(?:jadwal|agenda|ingatkan|meeting|rapat)\b/i.test(norm)) {
-        const t = extractScheduleTime(goal, nowDate);
+        const t = extractScheduleTime(refText, nowDate);
         sections.push([
           `# Rencana Jadwal & Agenda (${t.dateReadable} · WIB)`,
           `- **Rincian dari Pengguna:** ${String(goal || '').trim()}`,
