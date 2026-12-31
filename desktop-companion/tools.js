@@ -10,7 +10,7 @@ const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
 const { runNetworkDiagnostics, runNetworkOptimize } = require('./network');
-const { inspectScreen, captureScreenshot, executePilotAction, formatPilotPreview } = require('./pilot');
+const { inspectScreen, captureScreenshot, executePilotAction, formatPilotPreview, readScreenText } = require('./pilot');
 
 const SAFE_APPS = Object.freeze({
   notepad: { win32: ['notepad.exe'], darwin: ['open', '-a', 'TextEdit'], linux: ['gedit'] },
@@ -239,7 +239,7 @@ function buildPreview(tool, args = {}, security) {
   }
 }
 
-async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl = fetch, { signal } = {}) {
+async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl = fetch, { signal, memoryStore, toolRegistry } = {}) {
   if (security.isHalted()) {
     throw new Error('Emergency Stop aktif. Semua eksekusi lokal diblokir.');
   }
@@ -280,6 +280,75 @@ async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl 
       const res = await executePilotAction(args, security, { signal });
       security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
       return { ...res, ms: Date.now() - t0 };
+    }
+
+    case 'pilot.readScreenText': {
+      const res = await readScreenText(security, { signal, registerChild: security.registerChildProcess, imagePath: String(args.path || '') });
+      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: `OCR membaca ${res.data.wordCount} kata` });
+      return { ...res, ms: Date.now() - t0 };
+    }
+
+    case 'memory.save': {
+      if (!memoryStore) throw new Error('PersistentMemoryStore tidak tersedia.');
+      const saved = memoryStore.add(args.text, { category: args.category || 'general', source: args.source || 'agent', trust: args.trust || 'trusted' });
+      security.logAudit({ action: 'memory.save', tool, status: saved.quarantined ? 'quarantined' : 'ok', detail: `Memori ${saved.id} (${saved.trust})` });
+      return {
+        ok: true,
+        tool,
+        ms: Date.now() - t0,
+        output: saved.quarantined
+          ? `Memori dikarantina (${saved.id}) karena pola mencurigakan (untrusted) dan tidak akan dipakai ulang ke model.`
+          : `Memori tersimpan permanen (${saved.id}): "${saved.text}"`,
+        data: saved
+      };
+    }
+
+    case 'memory.search': {
+      if (!memoryStore) throw new Error('PersistentMemoryStore tidak tersedia.');
+      const hits = memoryStore.search(args.query || '', { topK: Number(args.topK) || 5 });
+      return {
+        ok: true,
+        tool,
+        ms: Date.now() - t0,
+        output: hits.length
+          ? `Ditemukan ${hits.length} memori relevan (BM25):\n` + hits.map(h => `- [${h.id} · skor ${h.score}] ${h.text}`).join('\n')
+          : 'Tidak ditemukan memori yang cocok.',
+        data: hits
+      };
+    }
+
+    case 'memory.list': {
+      if (!memoryStore) throw new Error('PersistentMemoryStore tidak tersedia.');
+      const items = memoryStore.list();
+      return { ok: true, tool, ms: Date.now() - t0, output: `Total ${items.length} memori permanen tersimpan.`, data: items };
+    }
+
+    case 'memory.delete': {
+      if (!memoryStore) throw new Error('PersistentMemoryStore tidak tersedia.');
+      const removed = memoryStore.delete(String(args.id || ''));
+      if (!removed) throw new Error('Memori tidak ditemukan: ' + args.id);
+      security.logAudit({ action: 'memory.delete', tool, status: 'ok', detail: `Hapus memori ${args.id}` });
+      return { ok: true, tool, ms: Date.now() - t0, output: `Memori ${args.id} berhasil dihapus.`, data: { id: args.id, deleted: true } };
+    }
+
+    case 'benchmark.run': {
+      const { runSystemBenchmark } = require('./oss/benchmark');
+      const bench = await runSystemBenchmark({
+        security,
+        memoryStore,
+        probeOllama,
+        runOllamaChat,
+        includeOllama: Boolean(args.includeOllama),
+        samples: Number(args.samples) || 5
+      });
+      security.logAudit({ action: 'benchmark.run', tool, status: 'ok', detail: `Diag p50=${bench.diagnostics.p50_ms}ms, RSS=${bench.hardware.processRssMB}MB` });
+      return {
+        ok: true,
+        tool,
+        ms: Date.now() - t0,
+        output: `Benchmark selesai (${bench.samples} sampel): Diag p50 ${bench.diagnostics.p50_ms} ms, RAM proses ${bench.hardware.processRssMB} MB` + (bench.ollama?.tokensPerSec ? `, Ollama ${bench.ollama.model} ${bench.ollama.tokensPerSec} tok/s` : ''),
+        data: bench
+      };
     }
 
     case 'ollama.status': {

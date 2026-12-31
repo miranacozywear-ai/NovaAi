@@ -11,9 +11,10 @@
  * - All spawned processes registered for immediate Emergency Stop termination
  */
 
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const SAFE_KEYS = Object.freeze({
   ENTER: '{ENTER}',
@@ -534,6 +535,88 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
   throw new Error('Aksi Pilot tidak didukung.');
 }
 
+/**
+ * Read screen or image text with word bounding boxes using OpenUltron's vendored
+ * Windows WinRT OCR script (`desktop-companion/ocr.ps1`, Apache License 2.0).
+ */
+async function readScreenText(security, { signal, registerChild, imagePath = '' } = {}) {
+  if (os.platform() !== 'win32') {
+    throw new Error('pilot.readScreenText (WinRT OCR) saat ini hanya tersedia pada Windows.');
+  }
+  const ocrScript = path.join(__dirname, 'ocr.ps1');
+  if (!fs.existsSync(ocrScript)) {
+    throw new Error('Script ocr.ps1 tidak ditemukan di desktop-companion.');
+  }
+  let targetPath = '';
+  let cleanupTemp = false;
+  if (imagePath) {
+    targetPath = security.resolveSafePath(imagePath);
+    if (!fs.existsSync(targetPath)) throw new Error('File gambar tidak ditemukan: ' + targetPath);
+  } else {
+    if (!security.config.pilotEnabled) {
+      throw new Error('NOVA Pilot belum diaktifkan (pilotEnabled=false). Aktifkan izin Pilot terlebih dahulu untuk membaca teks layar.');
+    }
+    const shot = await captureScreenshot(security, { signal, registerChild });
+    targetPath = shot.data.filePath;
+    cleanupTemp = true;
+  }
+
+  try {
+    const out = await new Promise((resolve, reject) => {
+      const child = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ocrScript, '-Path', targetPath], { windowsHide: true });
+      if (typeof registerChild === 'function') registerChild(child);
+      let stdout = '';
+      let stderr = '';
+      const timer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch (e) {}
+        reject(new Error('WinRT OCR timeout (15s).'));
+      }, 15000);
+      if (signal && typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', () => { try { child.kill('SIGKILL'); } catch (e) {} }, { once: true });
+      }
+      child.stdout.on('data', d => { stdout += d.toString('utf8'); });
+      child.stderr.on('data', d => { stderr += d.toString('utf8'); });
+      child.on('error', (err) => { clearTimeout(timer); reject(err); });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (code !== 0) return reject(new Error('WinRT OCR gagal: ' + (stderr.trim() || ('exit ' + code))));
+        resolve(stdout);
+      });
+    });
+
+    const lines = [];
+    const boxes = [];
+    for (const rawLine of String(out || '').split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      try {
+        const words = JSON.parse(trimmed);
+        if (Array.isArray(words)) {
+          const lineText = words.map(w => Array.isArray(w) ? String(w[0] || '') : '').filter(Boolean).join(' ');
+          if (lineText) lines.push(lineText);
+          for (const w of words) {
+            if (Array.isArray(w) && w.length >= 5) {
+              boxes.push({ text: String(w[0]), x: Math.round(w[1]), y: Math.round(w[2]), w: Math.round(w[3]), h: Math.round(w[4]) });
+            }
+          }
+        }
+      } catch (e) {}
+    }
+
+    const fullText = lines.join('\n').trim();
+    return {
+      ok: true,
+      tool: 'pilot.readScreenText',
+      output: fullText ? `Teks terbaca (${lines.length} baris, ${boxes.length} kata):\n${fullText.slice(0, 2000)}` : 'Tidak ada teks yang terdeteksi pada gambar/layar.',
+      data: { lines, wordCount: boxes.length, boxes: boxes.slice(0, 250), text: fullText }
+    };
+  } finally {
+    if (cleanupTemp && targetPath && fs.existsSync(targetPath)) {
+      try { fs.unlinkSync(targetPath); } catch (e) {}
+    }
+  }
+}
+
 module.exports = {
   SAFE_KEYS,
   BLOCKED_TARGET_PROCESSES,
@@ -546,5 +629,6 @@ module.exports = {
   buildAtomicVerifiedSendKeysScript,
   buildAtomicVerifiedMouseClickScript,
   captureScreenshot,
-  executePilotAction
+  executePilotAction,
+  readScreenText
 };

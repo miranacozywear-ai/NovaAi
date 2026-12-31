@@ -1,0 +1,40 @@
+NOVA AI Personal Autonomous Agent
+Copyright 2026-2027 Adam Putra Aryadi (https://github.com/miranacozywear-ai/NovaAi)
+
+This software incorporates and adapts open-source modules under the Apache License,
+Version 2.0 from the following upstream projects. Original copyright notices and
+license terms are retained in LICENSE and in each integrated module header.
+
+===============================================================================
+1. OpenJarvis (https://github.com/open-jarvis/OpenJarvis)
+===============================================================================
+Copyright The OpenJarvis Authors and contributors.
+Developed at Hazy Research and the Scaling Intelligence Lab, Stanford University.
+Authors: Jon Saad-Falcon, Avanika Narayan, Robby Manihani, Tanvir Bhathal,
+Herumb Shandilya, Hakki Orhun Akengin, Gabriel Bo, Andrew Park, Matthew Hart,
+Caia Costello, Chuan Li, Christopher Re and Azalia Mirhoseini.
+Paper: "OpenJarvis: Personal AI, On Personal Devices", arXiv:2605.17172.
+Licensed under the Apache License, Version 2.0.
+
+Integrated / Adapted Modules:
+- web/lib/oss/loop-guard.js          (adapted from openjarvis/agents/loop_guard.py)
+- web/lib/oss/react-engine.js        (adapted from openjarvis/agents/native_react.py & orchestrator.py)
+- desktop-companion/oss/memory-store.js (adapted from openjarvis/memory/store.py & tools/storage/bm25.py)
+- desktop-companion/oss/mcp-client.js   (adapted from openjarvis/mcp/client.py, protocol.py & tools/mcp_adapter.py)
+- desktop-companion/oss/benchmark.js    (adapted from openjarvis/bench/_stats.py & bench/latency.py)
+- web/lib/router.js                  (extended with openjarvis/intelligence/model_catalog.py metadata)
+
+===============================================================================
+2. OpenUltron (https://github.com/codeWithNitish01/OpenUltron)
+===============================================================================
+Copyright 2026 Nitish (https://github.com/codeWithNitish01)
+Derivative work based on OpenJarvis, licensed under the Apache License, Version 2.0.
+
+Integrated / Adapted Modules:
+- desktop-companion/ocr.ps1                (directly vendored from ultron/server/ocr.ps1)
+- desktop-companion/pilot.js               (extended with WinRT OCR screen reading from ultron/server/screen_text.py)
+- desktop-companion/Start-NOVA-App.cmd     (adapted from Start Ultron.cmd & ultron/launcher.py)
+- desktop-companion/Install-NOVA-Service.ps1 (Windows background startup service & Desktop App shortcut)
+
+NOVA AI is an independent project and is not affiliated with or endorsed by
+the OpenJarvis authors, Stanford University, or OpenUltron authors.

@@ -473,8 +473,17 @@
       });
     }
 
-    // 5. NOVA Pilot (Read-Only Window Inspection vs Screenshot Approval)
-    if (/\b(?:screenshot\s+layar|ambil\s+screenshot|tangkap\s+layar)\b/i.test(norm)) {
+    // 5. NOVA Pilot (Read-Only Window Inspection, OpenUltron WinRT OCR, Screenshot Approval)
+    if (/\b(?:baca\s+teks\s+layar|ocr\s+layar|teks\s+di\s+layar)\b/i.test(norm)) {
+      pushStep({
+        title: 'Baca Teks Layar (OpenUltron WinRT OCR)',
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.readScreenText',
+        args: {},
+        preview: 'Membaca teks dan posisi elemen di layar menggunakan WinRT OCR (memerlukan Pilot aktif).'
+      });
+    } else if (/\b(?:screenshot\s+layar|ambil\s+screenshot|tangkap\s+layar)\b/i.test(norm)) {
       pushStep({
         title: 'Ambil Screenshot Layar (NOVA Pilot)',
         agentRole: 'executor',
@@ -492,6 +501,39 @@
         tool: 'pilot.inspectScreen',
         args: {},
         preview: 'Membaca daftar jendela aktif dan PID di Windows secara read-only.'
+      });
+    }
+
+    // 5B. OpenJarvis Persistent BM25 Memory & Benchmark Tools
+    const memSaveMatch = q.match(/^(?:tolong\s+)?(?:ingat\s+bahwa|simpan\s+ke\s+memori|catat\s+di\s+memori)\s*[:,-]?\s*(.+)$/i);
+    if (memSaveMatch && memSaveMatch[1].trim().length >= 3) {
+      pushStep({
+        title: 'Simpan ke Memori Permanen (OpenJarvis BM25)',
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'memory.save',
+        args: { text: memSaveMatch[1].trim(), category: 'user', source: 'chat' },
+        preview: `Menyimpan fakta permanen ke OpenJarvis BM25 Memory Store: "${memSaveMatch[1].trim().slice(0, 80)}".`
+      });
+    } else if (/\b(?:cari\s+(?:di\s+)?memori|apa\s+yang\s+kamu\s+ingat|ingat\s+tentang|cek\s+memori)\b/i.test(norm)) {
+      pushStep({
+        title: 'Cari Memori Relevan (OpenJarvis Okapi BM25)',
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'memory.search',
+        args: { query: q, topK: 5 },
+        preview: 'Mencari fakta relevan di OpenJarvis Persistent Memory Store menggunakan Okapi BM25.'
+      });
+    }
+
+    if (/\b(?:jalankan\s+benchmark|benchmark\s+(?:laptop|pc|perangkat|ollama|nova|sistem)|uji\s+kecepatan\s+(?:ollama|lokal))\b/i.test(norm)) {
+      pushStep({
+        title: 'Benchmark Perangkat & Ollama (OpenJarvis Bench)',
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'benchmark.run',
+        args: { includeOllama: /\bollama|model|llm\b/i.test(norm), samples: 5 },
+        preview: 'Menjalankan benchmark latensi p50/p95 lokal & throughput Ollama (OpenJarvis Benchmark).'
       });
     }
 

@@ -8,6 +8,19 @@
 
 const { DEFAULT_MODELS, cleanModelId, getApiKey } = require('./gemini');
 
+/**
+ * Hardware- & Cost-Aware Model Catalog
+ * Adapted from OpenJarvis `src/openjarvis/intelligence/model_catalog.py` (Apache 2.0).
+ */
+const MODEL_CATALOG = Object.freeze({
+  'qwen2.5:1.5b': { provider: 'ollama', minRamGB: 4, ramFootprintGB: 1.4, contextTokens: 32768, vision: false, speedTier: 'fast-cpu', costTier: 'free-local', recommendedFor: 'i5-6300U CPU-only offline & private tasks' },
+  'qwen2.5:3b': { provider: 'ollama', minRamGB: 8, ramFootprintGB: 2.6, contextTokens: 32768, vision: false, speedTier: 'medium-cpu', costTier: 'free-local', recommendedFor: '8GB+ RAM local reasoning' },
+  'llama3.2:3b': { provider: 'ollama', minRamGB: 8, ramFootprintGB: 2.5, contextTokens: 128000, vision: false, speedTier: 'medium-cpu', costTier: 'free-local', recommendedFor: '8GB+ RAM general local tasks' },
+  'gemini-2.5-flash-lite': { provider: 'gemini', minRamGB: 0, ramFootprintGB: 0, contextTokens: 1000000, vision: true, speedTier: 'ultra-fast-cloud', costTier: 'free-tier-fast', recommendedFor: 'Low-latency daily chat & quick tool synthesis' },
+  'gemini-2.5-flash': { provider: 'gemini', minRamGB: 0, ramFootprintGB: 0, contextTokens: 1000000, vision: true, speedTier: 'fast-cloud', costTier: 'standard-deep', recommendedFor: 'Balanced reasoning, search & multimodal' },
+  'gemini-3.6-flash': { provider: 'gemini', minRamGB: 0, ramFootprintGB: 0, contextTokens: 1000000, vision: true, speedTier: 'fast-cloud', costTier: 'standard-deep', recommendedFor: 'Deep multi-step planning & analysis' }
+});
+
 const DEEP_REASONING_RE = /\b(?:arsitektur|architecture|debug|refactor|algoritma|algorithm|psikotes|silogisme|analisis\s+mendalam|bandingkan|strategi|rencana|plan|audit|keamanan|security|optimasi|sql|kode|coding|program|matematika|bukti|verifikasi|evaluasi)\b/i;
 const PRIVACY_RE = /\b(?:rahasia|pribadi|offline|lokal|local|sensitif|password|kredensial|dokumen\s+internal|file\s+lokal)\b/i;
 
@@ -174,6 +187,7 @@ function routeModel({
 
 module.exports = {
   ROUTING_POLICIES,
+  MODEL_CATALOG,
   classifyComplexity,
   routeModel
 };

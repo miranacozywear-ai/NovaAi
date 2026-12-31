@@ -8,8 +8,11 @@
 
 const http = require('http');
 const { createSecurityManager, SENSITIVE_TOOLS } = require('./security');
-const { runDiagnostics, runOllamaChat, createScheduler, buildPreview, executeLocalTool } = require('./tools');
+const { runDiagnostics, runOllamaChat, probeOllama, createScheduler, buildPreview, executeLocalTool } = require('./tools');
 const { runNetworkDiagnostics } = require('./network');
+const { PersistentMemoryStore } = require('./oss/memory-store');
+const { ToolRegistry } = require('./oss/mcp-client');
+const { runSystemBenchmark } = require('./oss/benchmark');
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.NOVA_COMPANION_PORT || 47821);
@@ -43,6 +46,32 @@ function sendJson(res, status, obj) {
 
 function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
   const security = createSecurityManager(stateDir);
+  const memoryStore = new PersistentMemoryStore(security.stateDir);
+  const toolRegistry = new ToolRegistry();
+  const nativeSpecs = [
+    { name: 'system.diagnostics', category: 'diagnostics', description: 'Baca CPU, RAM, OS, uptime, dan status Ollama', sensitive: false },
+    { name: 'network.diagnostics', category: 'network', description: 'Diagnosis Wi-Fi, link speed, DNS, ping/p95, jitter, loss (read-only)', sensitive: false },
+    { name: 'network.optimize', category: 'network', description: 'Optimasi Flush DNS dengan perbandingan sebelum-sesudah', sensitive: true },
+    { name: 'files.list', category: 'files', description: 'Daftar file di folder sandbox allowlist', sensitive: false },
+    { name: 'files.read', category: 'files', description: 'Baca file teks di folder sandbox allowlist', sensitive: false },
+    { name: 'files.write', category: 'files', description: 'Tulis file dengan backup rollback otomatis', sensitive: true },
+    { name: 'files.delete', category: 'files', description: 'Hapus file dengan backup rollback otomatis', sensitive: true },
+    { name: 'apps.open', category: 'apps', description: 'Buka aplikasi allowlist dengan verifikasi PID aktif', sensitive: true },
+    { name: 'scheduler.list', category: 'scheduler', description: 'Daftar agenda dan jadwal otomatis lokal', sensitive: false },
+    { name: 'scheduler.add', category: 'scheduler', description: 'Tambah agenda WIB atau jadwal read-only berkala', sensitive: true },
+    { name: 'scheduler.remove', category: 'scheduler', description: 'Hapus agenda atau jadwal lokal', sensitive: true },
+    { name: 'pilot.inspectScreen', category: 'pilot', description: 'Inspeksi jendela aktif Windows & PID (read-only)', sensitive: false },
+    { name: 'pilot.readScreenText', category: 'pilot', description: 'Baca teks & kotak kata layar via WinRT OCR (OpenUltron)', sensitive: false },
+    { name: 'pilot.screenshot', category: 'pilot', description: 'Ambil tangkapan layar verifikasi visual', sensitive: true },
+    { name: 'pilot.action', category: 'pilot', description: 'Aksi mouse/keyboard/window terverifikasi TOCTOU + DPI', sensitive: true },
+    { name: 'memory.save', category: 'memory', description: 'Simpan fakta ke OpenJarvis Persistent BM25 Memory Store', sensitive: false },
+    { name: 'memory.search', category: 'memory', description: 'Cari memori relevan menggunakan Okapi BM25', sensitive: false },
+    { name: 'memory.list', category: 'memory', description: 'Daftar memori permanen lokal', sensitive: false },
+    { name: 'memory.delete', category: 'memory', description: 'Hapus entri memori permanen', sensitive: false },
+    { name: 'benchmark.run', category: 'benchmark', description: 'Benchmark latensi lokal & throughput Ollama (OpenJarvis)', sensitive: false }
+  ];
+  nativeSpecs.forEach(s => toolRegistry.register(s));
+
   const scheduler = createScheduler(security.stateDir, async (task) => {
     if (security.isHalted()) return;
     if (task.kind === 'agenda' || task.action === 'agenda.reminder') {
@@ -69,6 +98,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
     }
     if (origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -87,10 +117,27 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
       return sendJson(res, 200, {
         ok: true,
         name: 'NOVA Desktop Companion',
-        version: '1.2.0',
+        version: '2.0.0-oss',
         halted: security.isHalted(),
         pilotEnabled: Boolean(security.config.pilotEnabled),
+        autoConnectSupported: true,
+        ossModules: ['openjarvis-react', 'openjarvis-loop-guard', 'openjarvis-bm25-memory', 'openjarvis-mcp-client', 'openjarvis-benchmark', 'openultron-winrt-ocr'],
         requiresAuth: true
+      });
+    }
+
+    // Auto-connect session probe (returns 200 { authenticated: true|false } without triggering 401 console noise)
+    if (req.method === 'GET' && urlPath === '/api/session') {
+      const tokenHdr = req.headers['x-nova-token'] || '';
+      const validByCookie = security.verifySessionCookieHeader(req.headers.cookie || '');
+      const validByToken = tokenHdr ? security.verifyToken(tokenHdr) : false;
+      const authenticated = validByCookie || validByToken;
+      return sendJson(res, 200, {
+        ok: true,
+        authenticated,
+        authMethod: validByCookie ? 'httponly-cookie' : (validByToken ? 'header-token' : 'none'),
+        halted: security.isHalted(),
+        pilotEnabled: Boolean(security.config.pilotEnabled)
       });
     }
 
@@ -105,11 +152,13 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
       return sendJson(res, 429, { ok: false, error: 'Rate limit tercapai. Tunggu beberapa detik.' });
     }
 
-    // All /api/* endpoints require valid X-Nova-Token
+    // All /api/* endpoints accept valid X-Nova-Token OR signed HttpOnly auto-connect pairing cookie
     const token = req.headers['x-nova-token'] || '';
-    if (!security.verifyToken(token)) {
+    const validCookie = security.verifySessionCookieHeader(req.headers.cookie || '');
+    const validToken = token ? security.verifyToken(token) : false;
+    if (!validToken && !validCookie) {
       security.recordAuthFailure(ipKey);
-      security.logAudit({ action: 'auth.denied', status: 'blocked', detail: 'Token tidak valid pada ' + urlPath });
+      security.logAudit({ action: 'auth.denied', status: 'blocked', detail: 'Token/sesi tidak valid pada ' + urlPath });
       return sendJson(res, 401, { ok: false, error: 'Token perangkat tidak valid atau sudah dicabut.' });
     }
 
@@ -135,11 +184,30 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
         return sendJson(res, 200, { ok: true, data: scheduler.list() });
       }
 
+      if (req.method === 'GET' && urlPath === '/api/memory') {
+        return sendJson(res, 200, { ok: true, data: memoryStore.list(), count: memoryStore.count() });
+      }
+
+      if (req.method === 'GET' && urlPath === '/api/tools/registry') {
+        return sendJson(res, 200, { ok: true, data: toolRegistry.list(), count: toolRegistry.list().length });
+      }
+
       if (req.method !== 'POST') {
         return sendJson(res, 405, { ok: false, error: 'Metode tidak didukung.' });
       }
 
       const body = await readJson(req);
+
+      if (urlPath === '/api/auth/pair') {
+        res.setHeader('Set-Cookie', security.issueSessionCookie(origin));
+        security.logAudit({ action: 'auth.paired', status: 'ok', detail: 'One-time HttpOnly auto-connect session diterbitkan untuk ' + (origin || 'localhost') });
+        return sendJson(res, 200, { ok: true, paired: true, autoConnectEnabled: true, authMethod: 'httponly-cookie' });
+      }
+
+      if (urlPath === '/api/auth/logout') {
+        res.setHeader('Set-Cookie', security.buildClearSessionCookie(origin));
+        return sendJson(res, 200, { ok: true, loggedOut: true });
+      }
 
       if (urlPath === '/api/emergency-stop') {
         scheduler.stopAll();
@@ -152,7 +220,35 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
 
       if (urlPath === '/api/auth/revoke') {
         const newToken = security.rotateToken();
-        return sendJson(res, 200, { ok: true, message: 'Token lama dicabut. Token baru tersimpan di .nova-companion/token.secret', tokenPreview: newToken.slice(0, 10) + '…' });
+        res.setHeader('Set-Cookie', security.buildClearSessionCookie(origin));
+        return sendJson(res, 200, { ok: true, message: 'Token lama & seluruh sesi auto-connect dicabut. Token baru tersimpan di .nova-companion/token.secret', tokenPreview: newToken.slice(0, 10) + '…' });
+      }
+
+      if (urlPath === '/api/memory/save') {
+        const saved = memoryStore.add(body.text, { category: body.category, source: body.source || 'user', trust: body.trust || 'trusted' });
+        return sendJson(res, 200, { ok: true, data: saved });
+      }
+
+      if (urlPath === '/api/memory/search') {
+        const hits = memoryStore.search(body.query || '', { topK: Number(body.topK) || 5 });
+        return sendJson(res, 200, { ok: true, data: hits });
+      }
+
+      if (urlPath === '/api/memory/delete') {
+        const deleted = memoryStore.delete(String(body.id || ''));
+        return sendJson(res, 200, { ok: true, deleted });
+      }
+
+      if (urlPath === '/api/benchmark') {
+        const bench = await runSystemBenchmark({
+          security,
+          memoryStore,
+          probeOllama,
+          runOllamaChat,
+          includeOllama: Boolean(body.includeOllama),
+          samples: Number(body.samples) || 5
+        });
+        return sendJson(res, 200, { ok: true, data: bench });
       }
 
       if (urlPath === '/api/ollama/chat') {
@@ -201,7 +297,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
           const ticket = security.consumeApprovalTicket(body.approvalId, tool, args, { userId, sessionId });
           args = ticket.args;
         }
-        const result = await executeLocalTool(tool, args, security, scheduler, fetchImpl, { signal: abortHandle.signal });
+        const result = await executeLocalTool(tool, args, security, scheduler, fetchImpl, { signal: abortHandle.signal, memoryStore, toolRegistry });
         return sendJson(res, 200, { ok: true, data: result });
       }
 
@@ -219,7 +315,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
     }
   });
 
-  return { server, security, scheduler };
+  return { server, security, scheduler, memoryStore, toolRegistry };
 }
 
 if (require.main === module) {

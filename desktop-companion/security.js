@@ -440,6 +440,63 @@ function createSecurityManager(baseStateDir) {
     return { halted: false };
   }
 
+  const SESSION_COOKIE_NAME = 'nova_comp_sess';
+  const SESSION_TTL_MS = 30 * 24 * 3600 * 1000; // 30 days one-time pairing
+
+  function _sessionHmacKey() {
+    return crypto.createHash('sha256').update('nova-companion-sess-v1:' + pairingToken).digest();
+  }
+
+  function issueSessionCookie(origin = '') {
+    const payload = Buffer.from(JSON.stringify({
+      v: 1,
+      iat: Date.now(),
+      exp: Date.now() + SESSION_TTL_MS
+    })).toString('base64url');
+    const sig = crypto.createHmac('sha256', _sessionHmacKey()).update(payload).digest('base64url');
+    const val = `${payload}.${sig}`;
+    const isHttps = /^https:\/\//i.test(String(origin || ''));
+    const attrs = isHttps
+      ? `HttpOnly; SameSite=None; Secure; Partitioned; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
+      : `HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`;
+    return `${SESSION_COOKIE_NAME}=${val}; ${attrs}`;
+  }
+
+  function buildClearSessionCookie(origin = '') {
+    const isHttps = /^https:\/\//i.test(String(origin || ''));
+    const attrs = isHttps
+      ? 'HttpOnly; SameSite=None; Secure; Partitioned; Path=/; Max-Age=0'
+      : 'HttpOnly; SameSite=Lax; Path=/; Max-Age=0';
+    return `${SESSION_COOKIE_NAME}=; ${attrs}`;
+  }
+
+  function verifySessionCookieHeader(cookieHeader) {
+    if (!cookieHeader || typeof cookieHeader !== 'string') return false;
+    const parts = cookieHeader.split(';');
+    let rawVal = '';
+    for (const part of parts) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      if (part.slice(0, idx).trim() === SESSION_COOKIE_NAME) {
+        rawVal = part.slice(idx + 1).trim();
+        break;
+      }
+    }
+    if (!rawVal || !rawVal.includes('.')) return false;
+    const [payload, sig] = rawVal.split('.');
+    if (!payload || !sig) return false;
+    const expected = crypto.createHmac('sha256', _sessionHmacKey()).update(payload).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+    try {
+      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      return Boolean(parsed && parsed.v === 1 && Number(parsed.exp) > Date.now());
+    } catch (e) {
+      return false;
+    }
+  }
+
   return {
     stateDir,
     capturesDir,
@@ -451,6 +508,9 @@ function createSecurityManager(baseStateDir) {
     isOriginAllowed,
     verifyToken,
     rotateToken,
+    issueSessionCookie,
+    buildClearSessionCookie,
+    verifySessionCookieHeader,
     checkRateLimit,
     checkAuthRateLimit,
     recordAuthFailure,

@@ -5,9 +5,10 @@
  * Compatible with Vercel Serverless Functions (Node.js).
  */
 
-const { routeModel, ROUTING_POLICIES } = require('../lib/router');
+const { routeModel, ROUTING_POLICIES, MODEL_CATALOG } = require('../lib/router');
 const { createAgentPlan, executeCloudStep, verifyExecution, CLOUD_TOOLS, LOCAL_TOOLS, SENSITIVE_TOOLS } = require('../lib/agent');
-const { getApiKey } = require('../lib/gemini');
+const { runReactLoop } = require('../lib/oss/react-engine');
+const { getApiKey, generateText } = require('../lib/gemini');
 const { checkDistributedRateLimit, consumeAccountQuota, checkOptionalApiAccess } = require('../lib/guard');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -53,6 +54,30 @@ async function handleAgentRequest(body, env = process.env, fetchImpl = fetch) {
       case 'verify': {
         const verified = await verifyExecution(body, env, fetchImpl);
         return { ok: true, data: verified };
+      }
+      case 'react': {
+        const goal = String(body.goal || '').trim();
+        if (!goal) return { ok: false, error: 'Goal ReAct tidak boleh kosong.' };
+        const cloudToolSpecs = [
+          { name: 'compute.math', description: 'Kalkulasi matematika presisi { expression }', sensitive: false },
+          { name: 'web.search', description: 'Pencarian web Google real-time { query }', sensitive: false },
+          { name: 'reasoning.synthesize', description: 'Sintesis & analisis teks { instruction }', sensitive: false }
+        ];
+        const reactRes = await runReactLoop({
+          goal,
+          tools: cloudToolSpecs,
+          memories: Array.isArray(body.memories) ? body.memories : [],
+          sensitiveTools: SENSITIVE_TOOLS,
+          maxTurns: Math.min(6, Number(body.maxTurns) || 4),
+          llmStep: async (messages) => {
+            const sys = messages.find(m => m.role === 'system')?.content || '';
+            const conv = messages.filter(m => m.role !== 'system').map(m => `[${m.role.toUpperCase()}]: ${m.content}`).join('\n\n');
+            const g = await generateText({ system: sys, prompt: conv, modelId: body.modelId || '', thinking: 'low', maxOutputTokens: 1200 }, env, fetchImpl);
+            return g.text;
+          },
+          executeTool: async (toolName, args) => executeCloudStep({ step: { tool: toolName, args }, goal, memories: body.memories || [], modelId: body.modelId || '' }, env, fetchImpl)
+        });
+        return { ok: true, data: reactRes };
       }
       default:
         return { ok: false, error: 'Action agent tidak dikenali: ' + action };
@@ -123,11 +148,11 @@ async function handler(req, res) {
   }
 
   // Per-account daily Gemini call, token & agent-run quota guard
-  if (body.action === 'plan' || body.action === 'executeCloudStep' || body.action === 'verify') {
+  if (body.action === 'plan' || body.action === 'executeCloudStep' || body.action === 'verify' || body.action === 'react') {
     const quota = await consumeAccountQuota(req, {
       userId: access.userId,
-      estimatedTokens: body.action === 'executeCloudStep' ? 2500 : 1800,
-      isAgentRun: body.action === 'plan'
+      estimatedTokens: (body.action === 'executeCloudStep' || body.action === 'react') ? 2500 : 1800,
+      isAgentRun: body.action === 'plan' || body.action === 'react'
     }, process.env);
     if (!quota.allowed) {
       res.statusCode = quota.failClosed ? 503 : 429;

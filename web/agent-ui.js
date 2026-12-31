@@ -33,8 +33,11 @@
     companionUrl: localStorage.getItem(KEYS.COMPANION_URL) || 'http://127.0.0.1:47821',
     lnaPermission: 'unknown', // 'granted' | 'prompt' | 'denied' | 'revoked' | 'unsupported' | 'unknown'
     companionConnected: false,
+    companionAutoConnect: false,
     companionHalted: false,
     diagnostics: null,
+    toolRegistry: [],
+    benchmarkResult: null,
     networkDiag: null,
     networkOptResult: null,
     authStatus: null,
@@ -146,19 +149,25 @@
     return json;
   }
 
-  async function apiCompanion(path, { method = 'GET', body = null } = {}) {
-    if (!_companionTokenMemory) throw new Error('Pairing Token Desktop Companion belum diisi.');
+  async function apiCompanion(path, { method = 'GET', body = null, allowUnpaired = false } = {}) {
+    if (!allowUnpaired && !_companionTokenMemory && !state.companionAutoConnect) {
+      throw new Error('Pairing Token Desktop Companion belum diisi.');
+    }
     if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
       throw new Error('Izin Local Network Access ditolak/dicabut oleh browser. Aktifkan kembali di Pengaturan Situs browser.');
     }
     const url = state.companionUrl.replace(/\/+$/, '') + path;
+    const headers = {
+      'X-Nova-Session': SESSION_ID,
+      'X-Nova-User': state.authStatus?.userId || 'owner'
+    };
+    if (_companionTokenMemory) {
+      headers['X-Nova-Token'] = _companionTokenMemory;
+    }
     const opts = {
       method,
-      headers: {
-        'X-Nova-Token': _companionTokenMemory,
-        'X-Nova-Session': SESSION_ID,
-        'X-Nova-User': state.authStatus?.userId || 'owner'
-      }
+      credentials: 'include',
+      headers
     };
     if (body !== null) {
       opts.headers['Content-Type'] = 'application/json';
@@ -172,7 +181,7 @@
       if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
         throw new Error('Browser memblokir akses jaringan lokal (Local Network Access: ' + state.lnaPermission + '). Izinkan di ikon gembok/Site Settings.');
       }
-      throw new Error('Tidak dapat menjangkau Desktop Companion di ' + state.companionUrl + '. Pastikan launcher Companion berjalan dan izin Local Network Access diizinkan.');
+      throw new Error('Tidak dapat menjangkau Desktop Companion di ' + state.companionUrl + '. Pastikan service NOVA Desktop Companion berjalan dan izin Local Network Access diizinkan.');
     }
     const json = await resp.json().catch(() => ({ ok: false, error: 'Respons Companion tidak valid.' }));
     if (!resp.ok || !json.ok) throw new Error(json.error || ('Companion HTTP ' + resp.status));
@@ -180,27 +189,54 @@
   }
 
   async function refreshCompanion(silent = true) {
-    if (!_companionTokenMemory) {
-      state.companionConnected = false;
-      state.diagnostics = null;
-      updateHeaderBadge();
-      return false;
-    }
     try {
+      // Zero-friction auto-connect check via signed HttpOnly cookie (one-time pairing)
+      if (!_companionTokenMemory) {
+        const sess = await apiCompanion('/api/session', { allowUnpaired: true }).catch(() => null);
+        if (!sess || !sess.authenticated) {
+          state.companionConnected = false;
+          state.companionAutoConnect = false;
+          state.diagnostics = null;
+          updateHeaderBadge();
+          return false;
+        }
+        state.companionAutoConnect = sess.authMethod === 'httponly-cookie';
+      } else {
+        // Pair once to establish 30-day signed HttpOnly auto-connect session cookie
+        const paired = await apiCompanion('/api/auth/pair', { method: 'POST', body: {} }).catch(() => null);
+        if (paired && paired.autoConnectEnabled) {
+          state.companionAutoConnect = true;
+        }
+      }
       const diag = await apiCompanion('/api/diagnostics');
       state.companionConnected = true;
       state.companionHalted = Boolean(diag.halted);
       state.diagnostics = diag.data;
-      const [aud, sch] = await Promise.all([
+      const [aud, sch, reg, mem] = await Promise.all([
         apiCompanion('/api/audit').catch(() => ({ data: [] })),
-        apiCompanion('/api/schedules').catch(() => ({ data: [] }))
+        apiCompanion('/api/schedules').catch(() => ({ data: [] })),
+        apiCompanion('/api/tools/registry').catch(() => ({ data: [] })),
+        apiCompanion('/api/memory').catch(() => ({ data: [] }))
       ]);
       state.audit = aud.data || [];
       state.schedules = sch.data || [];
+      state.toolRegistry = reg.data || [];
+      if (Array.isArray(mem.data) && mem.data.length) {
+        // Merge OpenJarvis persistent BM25 memories into local memory list without duplicates
+        const existingTexts = new Set(state.memories.map(m => m.text.toLowerCase()));
+        for (const f of mem.data) {
+          if (f.text && !existingTexts.has(f.text.toLowerCase())) {
+            state.memories.unshift({ id: f.id, text: f.text, category: f.category || 'persistent', ts: f.createdAt || Date.now() });
+            existingTexts.add(f.text.toLowerCase());
+          }
+        }
+        saveMemories();
+      }
       updateHeaderBadge();
       return true;
     } catch (e) {
       state.companionConnected = false;
+      state.companionAutoConnect = false;
       state.diagnostics = null;
       updateHeaderBadge();
       if (!silent) throw e;
@@ -696,14 +732,14 @@
         </div>
         <div class="nh-row">
           <span class="nh-tag ${lnaCls}">${esc(lnaLabel)}</span>
-          <span class="nh-tag risk-low">Token: RAM-Only Closure (Non-Storage)</span>
+          <span class="nh-tag risk-low">${state.companionAutoConnect ? 'Auto-Connect: HttpOnly Cookie (Pairing 1x)' : 'Token: RAM-Only Closure (Non-Storage)'}</span>
         </div>
         ${(state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') ? `
           <div class="nh-output" style="color:#ef4444;">Akses Local Network ditolak/dicabut oleh browser. Buka ikon pengaturan situs di bilah alamat browser → izinkan <strong>Local Network Access</strong>, lalu klik Hubungkan lagi.</div>
         ` : ''}
-        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Token hanya disimpan di RAM closure privat (tidak di <code>localStorage</code> maupun <code>sessionStorage</code>) dan tidak pernah dikirim ke cloud.</div>
+        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Cukup pairing <strong>sekali</strong> — sesi otomatis tersimpan aman pada <code>HttpOnly Cookie</code> lokal (tidak dapat dibaca JavaScript/XSS) sehingga NOVA langsung terhubung otomatis saat dibuka kembali.</div>
         <input class="nh-input" id="nhCompUrl" value="${esc(state.companionUrl)}" placeholder="http://127.0.0.1:47821" />
-        <input class="nh-input" id="nhCompToken" type="password" value="" placeholder="${_companionTokenMemory ? '•••••••• (Tersimpan di RAM sesi ini)' : 'Tempel Pairing Token (nova_...)'}" />
+        <input class="nh-input" id="nhCompToken" type="password" value="" placeholder="${state.companionAutoConnect ? 'Terhubung otomatis (HttpOnly Auto-Connect)' : (_companionTokenMemory ? '•••••••• (Tersimpan di RAM sesi ini)' : 'Tempel Pairing Token 1x saja (nova_...)')}" />
         <div class="nh-row">
           <button type="button" class="nh-btn primary" id="nhCompConnect">Hubungkan &amp; Uji</button>
           <button type="button" class="nh-btn" id="nhCompDisconnect">Putuskan</button>
@@ -732,6 +768,14 @@
           ${state.networkDiag ? `<div class="nh-output">${esc(state.networkDiag)}</div>` : ''}
           ${state.networkOptResult ? `<div class="nh-output" style="border:1px solid rgba(16,185,129,0.4);">${esc(state.networkOptResult)}</div>` : ''}
         </div>
+        <div class="nh-card">
+          <div class="nh-card-head">
+            <span>OpenJarvis Benchmark &amp; Tool Registry (${state.toolRegistry.length} tools)</span>
+            <button type="button" class="nh-btn" id="nhBenchRunBtn">Jalankan Benchmark</button>
+          </div>
+          <div class="nh-muted">Mengukur latensi p50/p95 lokal, BM25 memory, RAM proses, dan throughput Ollama (OpenJarvis Bench) serta daftar tool Native + MCP.</div>
+          ${state.benchmarkResult ? `<div class="nh-output">${esc(state.benchmarkResult)}</div>` : ''}
+        </div>
       ` : ''}
     `;
     document.getElementById('nhCompConnect').addEventListener('click', async () => {
@@ -741,18 +785,30 @@
       if (typedTok) _companionTokenMemory = typedTok;
       localStorage.setItem(KEYS.COMPANION_URL, state.companionUrl);
       await probeLocalNetworkPermission();
-      msg.textContent = 'Menghubungkan ke 127.0.0.1…';
+      msg.textContent = 'Menghubungkan & memasang sesi auto-connect ke 127.0.0.1…';
       try {
         await refreshCompanion(false);
         renderHub();
       } catch (e) { msg.textContent = 'Gagal: ' + e.message; }
     });
-    document.getElementById('nhCompDisconnect').addEventListener('click', () => {
+    document.getElementById('nhCompDisconnect').addEventListener('click', async () => {
+      try { await apiCompanion('/api/auth/logout', { method: 'POST', body: {}, allowUnpaired: true }); } catch (e) {}
       _companionTokenMemory = '';
+      state.companionAutoConnect = false;
       state.companionConnected = false;
       state.diagnostics = null;
       updateHeaderBadge();
       renderHub();
+    });
+    document.getElementById('nhBenchRunBtn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('nhBenchRunBtn');
+      btn.disabled = true; btn.textContent = 'Mengukur…';
+      try {
+        const res = await apiCompanion('/api/benchmark', { method: 'POST', body: { includeOllama: false, samples: 5 } });
+        const b = res.data;
+        state.benchmarkResult = `Diag p50: ${b.diagnostics?.p50_ms} ms (p95: ${b.diagnostics?.p95_ms} ms) · BM25 Memory p50: ${b.memoryBm25?.p50_ms ?? '-'} ms · RAM Proses Companion: ${b.hardware?.processRssMB} MB · Tools terdaftar: ${state.toolRegistry.length}`;
+        renderHub();
+      } catch (e) { alert('Benchmark gagal: ' + e.message); }
     });
     document.getElementById('nhNetRunBtn')?.addEventListener('click', async () => {
       const btn = document.getElementById('nhNetRunBtn');
