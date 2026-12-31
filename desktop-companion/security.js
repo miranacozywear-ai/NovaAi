@@ -43,7 +43,7 @@ const FORBIDDEN_PATH_PATTERNS = [
   /^\/root(\/|$)/i
 ];
 
-const VERCEL_PREVIEW_RE = /^https:\/\/novaai-web-omega(?:-[a-z0-9-]+)?\.vercel\.app$/i;
+const VERCEL_PREVIEW_RE = /^https:\/\/novaai(?:-[a-z0-9-]+)?\.vercel\.app$/i;
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
