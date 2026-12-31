@@ -1056,16 +1056,28 @@
           } catch (cloudErr) {
             // If cloud is unauthenticated/unavailable, try local Ollama (real LLM) before deterministic evidence analyzer!
             if (ollamaReady) {
-              const oRes = await apiCompanion('/api/ollama/chat', {
-                method: 'POST',
-                body: {
-                  model: state.diagnostics.ollama.models[0],
-                  system: 'Kamu adalah NOVA AI Analyst. Jawab secara lengkap, substantif, akurat berbasis bukti nyata yang diberikan dalam bahasa Indonesia. Jangan mengaku tidak bisa mengakses perangkat bila bukti nyata sudah disediakan.',
-                  prompt: promptBody
+              try {
+                const oRes = await apiCompanion('/api/ollama/chat', {
+                  method: 'POST',
+                  body: {
+                    model: state.diagnostics.ollama.models[0],
+                    system: 'Kamu adalah NOVA AI Analyst. Jawab secara padat, terstruktur, dan substantif (maksimal 250 kata) berbasis bukti nyata yang diberikan dalam bahasa Indonesia. Jangan mengaku tidak bisa mengakses perangkat bila bukti nyata sudah disediakan.',
+                    prompt: promptBody
+                  }
+                });
+                synthesized = String(oRes?.data?.text || '').trim();
+                usedProvider = 'ollama:' + (oRes?.data?.model || state.diagnostics.ollama.models[0]);
+              } catch (ollamaErr) {
+                const grounded = window.NOVA_CHAT_INTENT?.buildEvidenceGroundedAnalysis
+                  ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(goal, priorEvidence)
+                  : '';
+                if (grounded) {
+                  synthesized = grounded;
+                  usedProvider = 'evidence-analyzer-local';
+                } else {
+                  throw ollamaErr;
                 }
-              });
-              synthesized = String(oRes?.data?.text || '').trim();
-              usedProvider = 'ollama:' + (oRes?.data?.model || state.diagnostics.ollama.models[0]);
+              }
             } else {
               const grounded = window.NOVA_CHAT_INTENT?.buildEvidenceGroundedAnalysis
                 ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(goal, priorEvidence)

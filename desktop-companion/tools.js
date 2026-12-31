@@ -48,12 +48,30 @@ async function runOllamaChat({ model = '', prompt = '', system = '', ollamaUrl =
   if (system) messages.push({ role: 'system', content: String(system) });
   messages.push({ role: 'user', content: String(prompt || 'Halo') });
 
-  const resp = await fetchImpl(base + '/api/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: targetModel, messages, stream: false }),
-    signal
-  });
+  const maxTokens = Math.max(64, Math.min(1200, Number(arguments[0]?.maxTokens) || 420));
+  const ctrl = new AbortController();
+  const timeoutMs = Math.max(5000, Math.min(60000, Number(arguments[0]?.timeoutMs) || 30000));
+  const timer = setTimeout(() => ctrl.abort(new Error('Ollama timeout (' + timeoutMs + 'ms)')), timeoutMs);
+  if (signal && typeof signal.addEventListener === 'function') {
+    if (signal.aborted) ctrl.abort(signal.reason);
+    else signal.addEventListener('abort', () => ctrl.abort(signal.reason), { once: true });
+  }
+  let resp;
+  try {
+    resp = await fetchImpl(base + '/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: targetModel,
+        messages,
+        stream: false,
+        options: { num_predict: maxTokens, temperature: 0.35 }
+      }),
+      signal: ctrl.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(json.error || ('Ollama HTTP ' + resp.status));
   const text = String(json?.message?.content || '').trim();
