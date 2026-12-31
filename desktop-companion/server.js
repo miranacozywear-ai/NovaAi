@@ -9,6 +9,7 @@
 const http = require('http');
 const { createSecurityManager, SENSITIVE_TOOLS } = require('./security');
 const { runDiagnostics, runOllamaChat, createScheduler, buildPreview, executeLocalTool } = require('./tools');
+const { runNetworkDiagnostics } = require('./network');
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.NOVA_COMPANION_PORT || 47821);
@@ -60,33 +61,56 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Nova-Token');
+    if (String(req.headers['access-control-request-private-network'] || '').toLowerCase() === 'true') {
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    }
 
     if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
 
     const urlPath = String(req.url || '/').split('?')[0];
+    const ipKey = String(req.socket?.remoteAddress || '127.0.0.1');
 
     // Public localhost health check (no sensitive data exposed)
     if (req.method === 'GET' && urlPath === '/health') {
       return sendJson(res, 200, {
         ok: true,
         name: 'NOVA Desktop Companion',
-        version: '1.0.0',
+        version: '1.1.0',
         halted: security.isHalted(),
+        pilotEnabled: Boolean(security.config.pilotEnabled),
         requiresAuth: true
       });
+    }
+
+    // Auth brute-force lockout & general sliding-window rate limit
+    if (security.isAuthLocked(ipKey)) {
+      return sendJson(res, 429, { ok: false, error: 'Terlalu banyak percobaan token gagal. Coba lagi dalam 60 detik.' });
+    }
+    const rl = security.checkRateLimit(ipKey, 80, 60000);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      security.logAudit({ action: 'security.rate_limited', status: 'blocked', detail: 'Rate limit tercapai pada ' + urlPath });
+      return sendJson(res, 429, { ok: false, error: 'Rate limit tercapai. Tunggu beberapa detik.' });
     }
 
     // All /api/* endpoints require valid X-Nova-Token
     const token = req.headers['x-nova-token'] || '';
     if (!security.verifyToken(token)) {
+      security.recordAuthFailure(ipKey);
       security.logAudit({ action: 'auth.denied', status: 'blocked', detail: 'Token tidak valid pada ' + urlPath });
       return sendJson(res, 401, { ok: false, error: 'Token perangkat tidak valid atau sudah dicabut.' });
     }
 
+    const abortHandle = security.registerAbortController();
     try {
       if (req.method === 'GET' && urlPath === '/api/diagnostics') {
         const diag = await runDiagnostics(security, fetchImpl);
-        return sendJson(res, 200, { ok: true, data: diag.data, halted: security.isHalted() });
+        return sendJson(res, 200, { ok: true, data: diag.data, halted: security.isHalted(), pilotEnabled: Boolean(security.config.pilotEnabled) });
+      }
+
+      if (req.method === 'GET' && urlPath === '/api/network') {
+        const net = await runNetworkDiagnostics({ signal: abortHandle.signal });
+        return sendJson(res, 200, { ok: true, data: net.data, output: net.output });
       }
 
       if (req.method === 'GET' && urlPath === '/api/audit') {
@@ -158,10 +182,11 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
               error: 'Tindakan sensitif memerlukan persetujuan eksplisit pengguna (Preview -> Approval).'
             });
           }
-          const ticket = security.consumeApprovalTicket(body.approvalId, tool);
-          args = ticket.args; // Execute ONLY the exact args that were previewed & approved!
+          // Rejects replay AND rejects post-approval argument tampering!
+          const ticket = security.consumeApprovalTicket(body.approvalId, tool, args);
+          args = ticket.args;
         }
-        const result = await executeLocalTool(tool, args, security, scheduler, fetchImpl);
+        const result = await executeLocalTool(tool, args, security, scheduler, fetchImpl, { signal: abortHandle.signal });
         return sendJson(res, 200, { ok: true, data: result });
       }
 
@@ -174,6 +199,8 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
     } catch (err) {
       security.logAudit({ action: 'error', status: 'error', detail: String(err.message || err) });
       return sendJson(res, 400, { ok: false, error: String(err.message || err) });
+    } finally {
+      abortHandle.release();
     }
   });
 

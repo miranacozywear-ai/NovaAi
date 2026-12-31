@@ -9,6 +9,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
+const { runNetworkDiagnostics } = require('./network');
+const { inspectScreen, captureScreenshot, executePilotAction } = require('./pilot');
 
 const SAFE_APPS = Object.freeze({
   notepad: { win32: ['notepad.exe'], darwin: ['open', '-a', 'TextEdit'], linux: ['gedit'] },
@@ -124,12 +126,17 @@ function createScheduler(stateDir, onRunTask) {
   return {
     list: () => tasks.slice(),
     add: ({ name, intervalMinutes = 60, action = 'system.diagnostics' } = {}) => {
+      const SAFE_ACTIONS = new Set(['system.diagnostics', 'network.diagnostics', 'ollama.status']);
+      const safeAction = String(action || 'system.diagnostics').trim();
+      if (!SAFE_ACTIONS.has(safeAction)) {
+        throw new Error('Aksi jadwal ditolak: scheduler hanya mengizinkan tool read-only (system.diagnostics, network.diagnostics, ollama.status).');
+      }
       const id = 'SCH-' + Date.now().toString(36).toUpperCase();
       const t = {
         id,
         name: String(name || 'Tugas Terjadwal').slice(0, 80),
         intervalMinutes: Math.max(1, Math.min(10080, Number(intervalMinutes) || 60)),
-        action: String(action || 'system.diagnostics'),
+        action: safeAction,
         createdAt: new Date().toISOString(),
         lastRunAt: null
       };
@@ -173,12 +180,16 @@ function buildPreview(tool, args = {}, security) {
       return `Menambah jadwal otomatis "${args.name || 'Tugas NOVA'}" setiap ${args.intervalMinutes || 60} menit (${args.action || 'system.diagnostics'}).`;
     case 'scheduler.remove':
       return `Menghapus tugas terjadwal ID ${args.id || ''}.`;
+    case 'pilot.screenshot':
+      return 'Mengambil tangkapan layar lokal untuk verifikasi visual NOVA Pilot (tersimpan di ~/.nova-companion/captures/).';
+    case 'pilot.action':
+      return `NOVA Pilot akan menjalankan aksi UI "${args.kind || 'unknown'}" pada jendela "${args.windowTitle || '-'}".`;
     default:
       return `Menjalankan tool ${tool} secara aman.`;
   }
 }
 
-async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl = fetch) {
+async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl = fetch, { signal } = {}) {
   if (security.isHalted()) {
     throw new Error('Emergency Stop aktif. Semua eksekusi lokal diblokir.');
   }
@@ -187,6 +198,30 @@ async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl 
   switch (tool) {
     case 'system.diagnostics': {
       const res = await runDiagnostics(security, fetchImpl);
+      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
+      return { ...res, ms: Date.now() - t0 };
+    }
+
+    case 'network.diagnostics': {
+      const res = await runNetworkDiagnostics({ signal });
+      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
+      return { ...res, ms: Date.now() - t0 };
+    }
+
+    case 'pilot.inspectScreen': {
+      const res = await inspectScreen({ signal });
+      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
+      return { ...res, ms: Date.now() - t0 };
+    }
+
+    case 'pilot.screenshot': {
+      const res = await captureScreenshot(security, { signal });
+      security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
+      return { ...res, ms: Date.now() - t0 };
+    }
+
+    case 'pilot.action': {
+      const res = await executePilotAction(args, security, { signal });
       security.logAudit({ action: 'tool.execute', tool, status: 'ok', detail: res.output });
       return { ...res, ms: Date.now() - t0 };
     }

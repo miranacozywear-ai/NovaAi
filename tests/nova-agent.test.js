@@ -218,6 +218,133 @@ async function runTests() {
       assert.ok(j.data.length >= 4);
       assert.ok(!JSON.stringify(j.data).includes(token));
     });
+
+    await test('CORS + Private Network Access (PNA) allows Vercel Preview & Prod origins', async () => {
+      const r = await fetch(baseUrl + '/api/diagnostics', {
+        method: 'OPTIONS',
+        headers: {
+          'Origin': 'https://novaai-web-omega-preview123.vercel.app',
+          'Access-Control-Request-Method': 'GET',
+          'Access-Control-Request-Private-Network': 'true'
+        }
+      });
+      assert.strictEqual(r.status, 204);
+      assert.strictEqual(r.headers.get('access-control-allow-private-network'), 'true');
+      assert.strictEqual(r.headers.get('access-control-allow-origin'), 'https://novaai-web-omega-preview123.vercel.app');
+    });
+
+    await test('Approval Replay Attack is BLOCKED and audited', async () => {
+      const p1 = await (await fetch(baseUrl + '/api/tools/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.write', args: { path: 'replay-test.txt', content: 'once' } })
+      })).json();
+      const e1 = await (await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.write', approved: true, approvalId: p1.data.approvalId })
+      })).json();
+      assert.strictEqual(e1.ok, true);
+
+      // Replay attempt with same approvalId must fail!
+      const e2 = await (await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.write', approved: true, approvalId: p1.data.approvalId })
+      })).json();
+      assert.strictEqual(e2.ok, false);
+      assert.match(e2.error, /replay|pernah digunakan/i);
+
+      // Clean up via rollback
+      await fetch(baseUrl + '/api/rollback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ rollbackId: e1.data.rollbackId })
+      });
+    });
+
+    await test('Post-Approval Argument Manipulation is BLOCKED', async () => {
+      const p = await (await fetch(baseUrl + '/api/tools/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.write', args: { path: 'approved-name.txt', content: 'safe' } })
+      })).json();
+      const tampered = await (await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.write', approved: true, approvalId: p.data.approvalId, args: { path: 'tampered.txt', content: 'evil' } })
+      })).json();
+      assert.strictEqual(tampered.ok, false);
+      assert.match(tampered.error, /Manipulasi argumen/i);
+    });
+
+    await test('Symlink / NTFS Junction Sandbox Escape is BLOCKED', async () => {
+      const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-outside-'));
+      const outsideFile = path.join(outsideDir, 'secret.txt');
+      fs.writeFileSync(outsideFile, 'TOP_SECRET', 'utf8');
+      const junctionPath = path.join(security.config.allowedDirs[0], 'escape-link');
+      try {
+        fs.symlinkSync(outsideDir, junctionPath, 'junction');
+        const res = await (await fetch(baseUrl + '/api/tools/execute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+          body: JSON.stringify({ tool: 'files.read', args: { path: 'escape-link/secret.txt' } })
+        })).json();
+        assert.strictEqual(res.ok, false);
+        assert.match(res.error, /di luar direktori|symlink|junction/i);
+      } finally {
+        try { fs.rmSync(junctionPath, { recursive: true, force: true }); } catch (e) {}
+        try { fs.rmSync(outsideDir, { recursive: true, force: true }); } catch (e) {}
+      }
+    });
+
+    await test('Scheduler blocks non-read-only sensitive actions', async () => {
+      const p = await (await fetch(baseUrl + '/api/tools/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'scheduler.add', args: { name: 'Bad', intervalMinutes: 5, action: 'files.delete' } })
+      })).json();
+      const ex = await (await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'scheduler.add', approved: true, approvalId: p.data.approvalId })
+      })).json();
+      assert.strictEqual(ex.ok, false);
+      assert.match(ex.error, /read-only/i);
+    });
+
+    await test('NOVA Network Diagnostic (Read-Only) runs real local check', async () => {
+      const r = await fetch(baseUrl + '/api/network', { headers: { 'X-Nova-Token': token } });
+      const j = await r.json();
+      assert.strictEqual(r.status, 200);
+      assert.strictEqual(j.ok, true);
+      assert.strictEqual(j.data.readOnly, true);
+      assert.ok(typeof j.output === 'string' && j.output.includes('Gateway:'));
+    });
+
+    await test('NOVA Pilot blocks screenshot/action when pilotEnabled is false (default)', async () => {
+      const p = await (await fetch(baseUrl + '/api/tools/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'pilot.screenshot', args: {} })
+      })).json();
+      const ex = await (await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'pilot.screenshot', approved: true, approvalId: p.data.approvalId })
+      })).json();
+      assert.strictEqual(ex.ok, false);
+      assert.match(ex.error, /pilotEnabled/i);
+    });
+
+    await test('Auth brute-force rate limit triggers 429 lockout after 10 bad tokens', async () => {
+      let locked = false;
+      for (let i = 0; i < 12; i++) {
+        const r = await fetch(baseUrl + '/api/diagnostics', { headers: { 'X-Nova-Token': 'wrong_' + i } });
+        if (r.status === 429) { locked = true; break; }
+      }
+      assert.strictEqual(locked, true);
+    });
   } finally {
     scheduler.stopAll();
     server.close();

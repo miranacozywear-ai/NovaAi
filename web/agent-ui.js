@@ -23,6 +23,7 @@
     companionConnected: false,
     companionHalted: false,
     diagnostics: null,
+    networkDiag: null,
     schedules: [],
     audit: [],
     memories: loadMemories(),
@@ -222,6 +223,40 @@
     state.finalReport = null;
     state.stepStates = {};
     const ollama = state.diagnostics?.ollama;
+    const isStrictOffline = state.policy === 'offline-local' || navigator.onLine === false;
+
+    // STRICT OFFLINE PRIVACY MODE: Never send any data to cloud /api/agent!
+    if (isStrictOffline) {
+      if (!state.companionConnected) {
+        throw new Error('Mode Offline Lokal aktif: tidak mengirim data ke cloud. Hubungkan NOVA Desktop Companion (127.0.0.1:47821) terlebih dahulu.');
+      }
+      const lower = goal.toLowerCase();
+      const steps = [];
+      if (/\b(?:wifi|jaringan|ping|gateway|network|packet)\b/i.test(lower)) {
+        steps.push({ id: 'step-1', order: 1, title: 'Diagnosis Jaringan (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'network.diagnostics', args: {}, riskLevel: 'low', requiresApproval: false, preview: 'Memeriksa Wi-Fi, gateway & ping lokal secara read-only.' });
+      } else if (/\b(?:cpu|ram|performa|diagnos|ollama)\b/i.test(lower)) {
+        steps.push({ id: 'step-1', order: 1, title: 'Diagnosis Perangkat (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'system.diagnostics', args: {}, riskLevel: 'low', requiresApproval: false, preview: 'Membaca CPU, RAM, OS, dan status Ollama lokal.' });
+      } else if (/\b(?:file|folder|direktori)\b/i.test(lower)) {
+        steps.push({ id: 'step-1', order: 1, title: 'Inspeksi Folder Aman (Lokal Offline)', agentRole: 'executor', target: 'desktop-companion', tool: 'files.list', args: { path: '' }, riskLevel: 'low', requiresApproval: false, preview: 'Membaca daftar file di direktori allowlist lokal.' });
+      } else {
+        if (!ollama?.running || !ollama?.models?.length) {
+          throw new Error('Mode Offline Lokal aktif & tanpa fallback cloud: Ollama lokal belum aktif atau belum memiliki model.');
+        }
+        steps.push({ id: 'step-1', order: 1, title: 'Penalaran Lokal via Ollama (Offline)', agentRole: 'analyst', target: 'ollama-local', tool: 'ollama.chat', args: { prompt: goal }, riskLevel: 'low', requiresApproval: false, preview: 'Memproses pertanyaan 100% lokal di Ollama tanpa internet.' });
+      }
+      state.currentPlan = {
+        planId: 'OFFLINE-' + Date.now().toString(36).toUpperCase(),
+        goal,
+        analysis: 'Mode Offline Lokal ketat aktif — tidak ada data yang dikirim ke cloud.',
+        steps,
+        hasSensitiveSteps: false,
+        routing: { provider: 'ollama', model: ollama?.models?.[0] || 'local-tool', reasons: ['Offline lokal penuh tanpa fallback cloud.'] }
+      };
+      for (const s of steps) state.stepStates[s.id] = { status: 'pending' };
+      renderHub();
+      return;
+    }
+
     const plan = await apiAgent({
       action: 'plan',
       goal,
@@ -265,6 +300,16 @@
           body: { tool: step.tool, args: step.args, approved: Boolean(approved), approvalId }
         });
         res = exec.data;
+      } else if (step.target === 'ollama-local') {
+        const oRes = await apiCompanion('/api/ollama/chat', {
+          method: 'POST',
+          body: {
+            model: state.currentPlan?.routing?.model || '',
+            system: 'Kamu adalah NOVA AI (mode Offline Lokal Ollama). Jawab akurat dan ringkas dalam bahasa Indonesia.',
+            prompt: step.args?.prompt || state.currentPlan.goal
+          }
+        });
+        res = { ok: true, tool: 'ollama.chat', model: oRes.data.model, ms: oRes.data.ms, output: oRes.data.text };
       } else {
         // Cloud step (or Ollama local synthesis if routing chose ollama!)
         const useOllama = state.currentPlan?.routing?.provider === 'ollama' && step.tool === 'reasoning.synthesize' && state.companionConnected;
@@ -278,7 +323,17 @@
             }
           });
           res = { ok: true, tool: 'ollama.chat', model: oRes.data.model, ms: oRes.data.ms, output: oRes.data.text };
-        } else {
+        } else if (step.target === 'ollama-local') {
+        const oRes = await apiCompanion('/api/ollama/chat', {
+          method: 'POST',
+          body: {
+            model: state.currentPlan?.routing?.model || '',
+            system: 'Kamu adalah NOVA AI (mode Offline Lokal Ollama). Jawab akurat dan ringkas dalam bahasa Indonesia.',
+            prompt: step.args?.prompt || state.currentPlan.goal
+          }
+        });
+        res = { ok: true, tool: 'ollama.chat', model: oRes.data.model, ms: oRes.data.ms, output: oRes.data.text };
+      } else {
           res = await apiAgent({
             action: 'executeCloudStep',
             step,
@@ -320,15 +375,25 @@
 
     const allResolved = state.currentPlan.steps.every(s => ['done', 'failed', 'rejected'].includes(state.stepStates[s.id]?.status));
     if (allResolved && !state.aborted) {
-      try {
-        state.finalReport = await apiAgent({
-          action: 'verify',
-          goal: state.currentPlan.goal,
-          steps: state.currentPlan.steps,
-          evidence: state.evidence
-        });
-      } catch (e) {
-        state.finalReport = { verified: false, report: 'Verifikasi gagal: ' + e.message };
+      const isStrictOffline = state.policy === 'offline-local' || navigator.onLine === false;
+      if (isStrictOffline) {
+        const okCount = state.evidence.filter(e => e.ok).length;
+        state.finalReport = {
+          verified: okCount > 0 && okCount === state.evidence.length,
+          report: `Verifikasi Lokal (Offline, 0 byte ke cloud): ${okCount}/${state.evidence.length} langkah selesai.\n\n` +
+            state.evidence.map((e, i) => `${i + 1}. [${e.ok ? 'OK' : 'GAGAL'}] ${e.title}: ${e.output || e.error || ''}`).join('\n')
+        };
+      } else {
+        try {
+          state.finalReport = await apiAgent({
+            action: 'verify',
+            goal: state.currentPlan.goal,
+            steps: state.currentPlan.steps,
+            evidence: state.evidence
+          });
+        } catch (e) {
+          state.finalReport = { verified: false, report: 'Verifikasi gagal: ' + e.message };
+        }
       }
     }
 
@@ -531,6 +596,11 @@
           <div class="nh-muted"><strong>Uptime:</strong> ${d.uptimeMinutes} menit</div>
           <div class="nh-muted"><strong>Folder Diizinkan:</strong> ${(d.allowedDirs || []).map(esc).join(', ')}</div>
         </div>
+        <div class="nh-card">
+          <div class="nh-card-head"><span>NOVA Network Diagnostic (Read-Only)</span><button type="button" class="nh-btn" id="nhNetRunBtn">Cek Jaringan</button></div>
+          <div class="nh-muted">Memeriksa Wi-Fi, gateway, ping, packet loss, link speed &amp; interferensi tanpa mengubah pengaturan router.</div>
+          ${state.networkDiag ? `<div class="nh-output">${esc(state.networkDiag)}</div>` : ''}
+        </div>
       ` : ''}
     `;
     document.getElementById('nhCompConnect').addEventListener('click', async () => {
@@ -553,6 +623,16 @@
       updateHeaderBadge();
       renderHub();
     });
+    document.getElementById('nhNetRunBtn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('nhNetRunBtn');
+      btn.disabled = true; btn.textContent = 'Memeriksa…';
+      try {
+        const res = await apiCompanion('/api/network');
+        state.networkDiag = res.output + (res.data?.notes?.length ? '\nCatatan: ' + res.data.notes.join(' ') : '');
+        renderHub();
+      } catch (e) { alert('Gagal cek jaringan: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = 'Cek Jaringan'; }
+    });
     document.getElementById('nhCompRevoke')?.addEventListener('click', async () => {
       try {
         const r = await apiCompanion('/api/auth/revoke', { method: 'POST' });
@@ -570,14 +650,14 @@
     body.innerHTML = `
       <div class="nh-card">
         <div class="nh-card-head"><span>Long-Term Memory</span><span class="nh-tag">${state.memories.length} item</span></div>
-        <div class="nh-muted">Preferensi, fakta pribadi, atau konteks proyek yang disimpan di sini otomatis terbaca oleh NOVA AI di chat maupun Agent Runner.</div>
+        <div class="nh-muted">Tersimpan lokal di browser ini dan otomatis disuntikkan ke konteks NOVA AI. <em>Catatan: Ekspor/Impor JSON di bawah adalah transfer manual antar perangkat, bukan sinkronisasi cloud real-time.</em></div>
         <div class="nh-row">
           <input class="nh-input" id="nhMemInput" placeholder="Contoh: Saya suka penjelasan singkat, fokus Node.js & React..." style="flex:1;" />
           <button type="button" class="nh-btn primary" id="nhMemAdd">Simpan</button>
         </div>
         <div class="nh-row">
-          <button type="button" class="nh-btn" id="nhMemExport">↓ Ekspor JSON (Sinkron HP/PC)</button>
-          <button type="button" class="nh-btn" id="nhMemImportBtn">↑ Impor JSON</button>
+          <button type="button" class="nh-btn" id="nhMemExport">↓ Ekspor Manual (JSON)</button>
+          <button type="button" class="nh-btn" id="nhMemImportBtn">↑ Impor Manual (JSON)</button>
           <input type="file" id="nhMemImportFile" accept="application/json" hidden />
         </div>
       </div>
