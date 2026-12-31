@@ -821,6 +821,100 @@ async function runTests() {
     }
   });
 
+  console.log('\n=== 8. Main Chat & Voice Agent Integration Regression Tests ===');
+
+  await test('Main chat intent detector routes device/network/file/app/pilot/offline prompts accurately with approval flags', async () => {
+    const { detectChatAgentIntent } = require('../web/chat-intent');
+
+    const cpu = detectChatAgentIntent('cek CPU dan RAM laptop gua sekarang');
+    assert.strictEqual(cpu.shouldUseAgent, true);
+    assert.strictEqual(cpu.requiresCompanion, true);
+    assert.strictEqual(cpu.steps[0].tool, 'system.diagnostics');
+    assert.strictEqual(cpu.steps[0].requiresApproval, false);
+
+    const accessAsk = detectChatAgentIntent('apakah kamu bisa akses perangkat laptop gua?');
+    assert.strictEqual(accessAsk.shouldUseAgent, true);
+    assert.strictEqual(accessAsk.steps[0].tool, 'system.diagnostics');
+
+    const wifi = detectChatAgentIntent('cek jaringan wifi dan ping internet');
+    assert.strictEqual(wifi.shouldUseAgent, true);
+    assert.strictEqual(wifi.steps[0].tool, 'network.diagnostics');
+    assert.strictEqual(wifi.steps[0].requiresApproval, false);
+
+    const flush = detectChatAgentIntent('tolong flush dns sekarang');
+    assert.strictEqual(flush.shouldUseAgent, true);
+    assert.strictEqual(flush.steps[0].tool, 'network.optimize');
+    assert.strictEqual(flush.steps[0].requiresApproval, true);
+
+    const files = detectChatAgentIntent('lihat daftar file di workspace');
+    assert.strictEqual(files.shouldUseAgent, true);
+    assert.strictEqual(files.steps[0].tool, 'files.list');
+    assert.strictEqual(files.steps[0].requiresApproval, false);
+
+    const writeFile = detectChatAgentIntent('buat file catatan-harian.md');
+    assert.strictEqual(writeFile.shouldUseAgent, true);
+    assert.strictEqual(writeFile.steps[0].tool, 'reasoning.synthesize');
+    assert.strictEqual(writeFile.steps[1].tool, 'files.write');
+    assert.strictEqual(writeFile.steps[1].contentFromPriorStep, true);
+    assert.strictEqual(writeFile.steps[1].requiresApproval, true);
+
+    const openApp = detectChatAgentIntent('buka notepad dong');
+    assert.strictEqual(openApp.shouldUseAgent, true);
+    assert.strictEqual(openApp.steps[0].tool, 'apps.open');
+    assert.strictEqual(openApp.steps[0].requiresApproval, true);
+
+    const chitchat = detectChatAgentIntent('halo apa kabar hari ini?');
+    assert.strictEqual(chitchat.shouldUseAgent, false);
+
+    const offline = detectChatAgentIntent('jelaskan teori relativitas', { routingPolicy: 'offline-local', isOnline: false });
+    assert.strictEqual(offline.shouldUseAgent, true);
+    assert.strictEqual(offline.steps[0].tool, 'ollama.chat');
+  });
+
+  await test('Main chat evidence formatter renders real CPU/RAM output & honest failure without generic fallback', async () => {
+    const { formatExecutionSummary } = require('../web/chat-intent');
+    const { runDiagnostics } = require('../desktop-companion/tools');
+
+    const realDiag = await runDiagnostics({ config: { ollamaUrl: 'http://127.0.0.1:11434', allowedDirs: [os.tmpdir()] } });
+    const okText = formatExecutionSummary('cek CPU dan RAM', [{
+      stepId: 's1',
+      title: 'Diagnosis Perangkat',
+      tool: 'system.diagnostics',
+      ok: true,
+      output: realDiag.summary,
+      data: realDiag.data
+    }]);
+    assert.ok(okText.includes(realDiag.data.cpuModel), 'Formatted chat response must contain real CPU model');
+    assert.ok(okText.includes(String(realDiag.data.totalMemMB)), 'Formatted chat response must contain real total RAM');
+    assert.ok(!/tidak bisa mengakses perangkat/i.test(okText), 'Must never claim inability to access device');
+
+    const failText = formatExecutionSummary('cek file', [{
+      stepId: 's2',
+      title: 'Baca File',
+      tool: 'files.read',
+      ok: false,
+      error: 'Path di luar direktori allowlist.'
+    }]);
+    assert.ok(failText.includes('gagal dieksekusi') && failText.includes('Path di luar direktori allowlist'));
+  });
+
+  await test('Main chat (app.js), Agent UI bridge (agent-ui.js), and index.html are wired with zero inline scripts', async () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+    const agentUiJs = fs.readFileSync(path.join(__dirname, '..', 'web', 'agent-ui.js'), 'utf8');
+
+    const idxIntent = html.indexOf('./chat-intent.js');
+    const idxAgentUi = html.indexOf('./agent-ui.js');
+    assert.ok(idxIntent > -1 && idxAgentUi > -1 && idxIntent < idxAgentUi, 'chat-intent.js must load before agent-ui.js');
+    assert.strictEqual(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false, 'Zero inline scripts must remain enforced');
+
+    assert.ok(appJs.includes('window.NOVA_AGENT_BRIDGE'), 'app.js must wire main chat to NOVA_AGENT_BRIDGE');
+    assert.ok(appJs.includes('runMainChatAgentFlow'), 'app.js must run agent flow before generic sendSource353');
+    assert.ok(appJs.includes("name:'jalankan_agen_nova'"), 'Gemini Live voice must declare jalankan_agen_nova tool');
+    assert.ok(agentUiJs.includes('window.NOVA_AGENT_BRIDGE = buildAgentBridge()'), 'agent-ui.js must expose NOVA_AGENT_BRIDGE');
+    assert.strictEqual(/NOVA_AGENT_BRIDGE[\s\S]*_companionTokenMemory\s*[:,}]/.test(agentUiJs), false, 'Bridge must never expose raw pairing token');
+  });
+
   console.log(`\nALL ${passed} TESTS PASSED!\n`);
 }
 

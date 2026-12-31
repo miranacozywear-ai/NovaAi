@@ -2426,6 +2426,225 @@
     scrollBottom();
   }
 
+  function renderAgentTextBlock(container, mdText){
+    const lines=String(mdText||'').split(/\r?\n/);
+    let inCode=false,codeLines=[],ulEl=null;
+    const flushList=()=>{ulEl=null;};
+    const appendFormatted=(el,str)=>{
+      const parts=String(str).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+      parts.forEach(p=>{
+        if(!p)return;
+        if(p.startsWith('**')&&p.endsWith('**')&&p.length>4){
+          const b=document.createElement('strong');b.textContent=p.slice(2,-2);el.append(b);
+        }else if(p.startsWith('`')&&p.endsWith('`')&&p.length>2){
+          const c=document.createElement('code');c.textContent=p.slice(1,-1);
+          c.style.cssText='background:var(--surface-soft);padding:1px 5px;border-radius:5px;font-size:0.9em;';
+          el.append(c);
+        }else{
+          el.append(document.createTextNode(p));
+        }
+      });
+    };
+    lines.forEach(rawLine=>{
+      if(/^```/.test(rawLine.trim())){
+        flushList();
+        if(inCode){
+          const pre=document.createElement('pre');
+          pre.style.cssText='background:var(--surface-soft);border:1px solid var(--border-strong);border-radius:10px;padding:10px 12px;overflow:auto;font-size:12px;margin:6px 0;white-space:pre-wrap;';
+          pre.textContent=codeLines.join('\n');
+          container.append(pre);
+          codeLines=[];inCode=false;
+        }else{inCode=true;}
+        return;
+      }
+      if(inCode){codeLines.push(rawLine);return;}
+      const line=rawLine.trim();
+      if(!line){flushList();return;}
+      if(line.startsWith('- ')||line.startsWith('* ')){
+        if(!ulEl){
+          ulEl=document.createElement('ul');
+          ulEl.style.cssText='margin:4px 0 8px 18px;padding:0;line-height:1.55;';
+          container.append(ulEl);
+        }
+        const li=document.createElement('li');
+        appendFormatted(li,line.slice(2));
+        ulEl.append(li);
+      }else if(/^#{1,3}\s+/.test(line)){
+        flushList();
+        const lvl=line.startsWith('### ')?'h4':(line.startsWith('## ')?'h3':'h3');
+        const h=document.createElement(lvl);
+        h.style.cssText='margin:10px 0 4px;font-size:'+(line.startsWith('# ')?'15px':'13.5px')+';font-weight:700;color:var(--ink);';
+        appendFormatted(h,line.replace(/^#{1,3}\s+/,''));
+        container.append(h);
+      }else{
+        flushList();
+        const p=document.createElement('p');
+        p.className='summary';
+        p.style.margin='4px 0 6px';
+        appendFormatted(p,line);
+        container.append(p);
+      }
+    });
+    if(inCode&&codeLines.length){
+      const pre=document.createElement('pre');
+      pre.style.cssText='background:var(--surface-soft);border:1px solid var(--border-strong);border-radius:10px;padding:10px 12px;overflow:auto;font-size:12px;margin:6px 0;white-space:pre-wrap;';
+      pre.textContent=codeLines.join('\n');
+      container.append(pre);
+    }
+  }
+
+  function getRecentChatHistoryForAgent(maxTurns=8){
+    const out=[];
+    const root=$('messages');
+    if(!root)return out;
+    const kids=Array.from(root.children);
+    for(const el of kids){
+      if(el.classList.contains('user-msg')){
+        const txt=String(el.innerText||'').trim();
+        if(txt)out.push({role:'user',text:txt.slice(0,500)});
+      }else{
+        const txt=String(el.innerText||'').trim();
+        if(txt)out.push({role:'assistant',text:txt.slice(0,900)});
+      }
+    }
+    return out.slice(-maxTurns);
+  }
+
+  async function runMainChatAgentFlow(q,origReq){
+    const bridge=window.NOVA_AGENT_BRIDGE;
+    if(!bridge||typeof bridge.detectIntent!=='function')return false;
+    const conversationHistory=getRecentChatHistoryForAgent(8);
+    const intent=bridge.detectIntent(q,conversationHistory);
+    if(!intent||!intent.shouldUseAgent)return false;
+
+    add($('messages'),'div',undefined,'user-msg').append(node('div',q));
+    syncWelcomeMode();
+    $('question').value='';resize();
+    const {response}=assistant();
+    response.dataset.novaAgentTurn='1';
+    const progressEl=add(response,'p','NOVA Agent · Memahami konteks & menjalankan alur kerja nyata…','hint');
+    busy(true);
+    scrollBottom();
+
+    try{
+      const turn=await bridge.runMainChatTurn(q,{
+        conversationHistory,
+        onProgress:step=>{
+          progressEl.textContent='NOVA Agent · Menjalankan '+step.tool+' ('+step.title+')…';
+        }
+      });
+      progressEl.remove();
+
+      // Execution trace badges
+      const traceBar=document.createElement('div');
+      traceBar.className='nova-chat-agent-trace';
+      traceBar.style.cssText='display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px;';
+      const makePill=(txt,ok)=>{
+        const sp=document.createElement('span');
+        sp.textContent=txt;
+        sp.style.cssText='font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;border:1px solid var(--border-strong);background:'+(ok===true?'var(--ok-bg)':ok===false?'var(--zero-bg)':'var(--warn-bg)')+';color:'+(ok===true?'var(--ok-ink)':ok===false?'var(--zero-ink)':'var(--warn-ink)')+';';
+        return sp;
+      };
+      if(turn.needsClarification){
+        traceBar.append(makePill('Klarifikasi Diperlukan','pending'));
+      }else if(turn.companionMissing){
+        traceBar.append(makePill('Desktop Companion: Terputus',false));
+      }else if(turn.blockedByEmergencyStop){
+        traceBar.append(makePill('Emergency Stop: Aktif',false));
+      }else{
+        (turn.evidence||[]).forEach(ev=>{
+          traceBar.append(makePill((ev.ok?'PASS · ':'GAGAL · ')+ev.tool+(ev.ms!=null?' ('+ev.ms+'ms)':''),ev.ok));
+        });
+        (turn.pendingApprovalSteps||[]).forEach(st=>{
+          traceBar.append(makePill('APPROVAL · '+st.tool,'pending'));
+        });
+      }
+      if(traceBar.childNodes.length)response.append(traceBar);
+
+      renderAgentTextBlock(response,turn.summary);
+
+      if(turn.companionMissing){
+        const actions=document.createElement('div');
+        actions.style.cssText='display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;';
+        button(actions,'Hubungkan Desktop Companion',()=>bridge.openHubTab('device'),'primary');
+        button(actions,'Coba lagi',()=>{if(!s.busy)send({...origReq});},'ghost');
+        response.append(actions);
+      }else if(turn.blockedByEmergencyStop){
+        button(response,'Buka Keamanan & Audit',()=>bridge.openHubTab('security'),'ghost');
+      }
+
+      if(turn.awaitingApproval&&Array.isArray(turn.pendingApprovalSteps)&&turn.pendingApprovalSteps.length){
+        turn.pendingApprovalSteps.forEach(step=>{
+          const card=document.createElement('div');
+          card.className='nova-chat-approval-card';
+          card.style.cssText='margin-top:10px;padding:12px 14px;border-radius:12px;border:1px solid var(--warn-border);background:var(--warn-bg);';
+          const h=document.createElement('div');
+          h.style.cssText='font-weight:700;font-size:13px;color:var(--warn-ink);margin-bottom:4px;';
+          h.textContent='Persetujuan Diperlukan · '+step.title+' ('+step.tool+')';
+          const p=document.createElement('div');
+          p.style.cssText='font-size:12.5px;color:var(--ink-2);margin-bottom:6px;';
+          p.textContent=step.preview;
+          card.append(h,p);
+          if(step.tool==='files.write'&&step.args&&step.args.content){
+            const pre=document.createElement('pre');
+            pre.style.cssText='max-height:160px;overflow:auto;background:var(--surface-solid);border:1px solid var(--border-strong);border-radius:8px;padding:8px 10px;font-size:11.5px;white-space:pre-wrap;margin:6px 0 8px;';
+            pre.textContent=String(step.args.content).slice(0,1500);
+            card.append(pre);
+          }
+          const rb=document.createElement('div');
+          rb.style.cssText='font-size:11.5px;color:var(--muted);margin-bottom:10px;';
+          rb.textContent='Risiko: '+step.riskLevel+' · '+step.rollbackStrategy;
+          const row=document.createElement('div');
+          row.style.cssText='display:flex;flex-wrap:wrap;gap:8px;';
+          const okBtn=button(row,'Setujui & Jalankan',async()=>{
+            okBtn.disabled=true;cancelBtn.disabled=true;
+            okBtn.textContent='Menjalankan…';
+            const res=await bridge.approveAndExecuteStep(step);
+            card.innerHTML='';
+            card.style.borderColor=res.ok?'var(--accent-border)':'var(--zero-ink)';
+            card.style.background=res.ok?'var(--ok-bg)':'var(--zero-bg)';
+            renderAgentTextBlock(card,res.formatted);
+            if(res.rollbackId){
+              const rbBtn=button(card,'Rollback Perubahan',async()=>{
+                rbBtn.disabled=true;rbBtn.textContent='Mengembalikan…';
+                try{
+                  const r=await bridge.rollbackAction(res.rollbackId);
+                  rbBtn.textContent='Rollback Berhasil';
+                  add(card,'p','File dikembalikan: '+(r?.filePath||res.rollbackId),'hint');
+                }catch(e){
+                  rbBtn.disabled=false;rbBtn.textContent='Rollback Gagal — Coba Lagi';
+                  add(card,'p','Rollback gagal: '+String(e?.message||e),'hint');
+                }
+              },'ghost');
+            }
+            saveThread();scrollBottom();
+          },'primary');
+          const cancelBtn=button(row,'Batalkan',()=>{
+            card.innerHTML='';
+            add(card,'p','Eksekusi '+step.tool+' dibatalkan oleh pengguna.','hint');
+            saveThread();
+          },'ghost');
+          card.append(rb,row);
+          response.append(card);
+        });
+      }
+
+      if((voiceCallActive||autoSpeakEnabled)&&typeof speak==='function'){
+        const spoken=String(turn.summary||'').replace(/[*`#✅❌⚠️🔐⛔❓]/g,'').replace(/\s+/g,' ').trim().slice(0,260);
+        if(spoken)try{speak(spoken);}catch(e){}
+      }
+    }catch(err){
+      progressEl.remove();
+      add(response,'p','❌ Eksekusi NOVA Agent gagal (tidak dialihkan ke chatbot generik): '+String(err?.message||err),'summary');
+      button(response,'Coba lagi',()=>{if(!s.busy)send({...origReq});},'ghost');
+    }finally{
+      busy(false);
+      saveThread();
+      scrollBottom();
+    }
+    return true;
+  }
+
   function send(req){
     if(s.busy||s.readingFile)return;
     const q=String(req.question||'').trim();if(!q)return;req.question=q;noteQuestion(q);
@@ -2433,6 +2652,10 @@
       const previous=s.lastRequest;
       if(s.attachmentContext!==req.attachment)s.fileRef353='';
       sendSource353(req,q,previous);return;
+    }
+    if(!req.action&&window.NOVA_AGENT_BRIDGE&&window.NOVA_AGENT_BRIDGE.detectIntent(q,getRecentChatHistoryForAgent(8))?.shouldUseAgent){
+      runMainChatAgentFlow(q,req);
+      return;
     }
     if(/^peta struktur database[?!.]?$/i.test(q)){
       if(!opAllowed){failure({message:'Khusus akun pemilik.'});return;}
@@ -3637,6 +3860,16 @@
                   required:['pesan','menit']
                 }
               },{
+                name:'jalankan_agen_nova',
+                description:'Jalankan NOVA Desktop Companion & Agent untuk memeriksa CPU, RAM, spesifikasi laptop, Wi-Fi/jaringan, daftar/isi file NovaWorkspace, jendela aktif Windows, status Ollama, atau jadwal lokal secara nyata. WAJIB panggil alat ini setiap kali pengguna bertanya tentang perangkat, laptop, CPU, RAM, jaringan, file, atau aplikasi lokal — JANGAN pernah mengaku tidak bisa mengakses perangkat tanpa memanggil alat ini dulu.',
+                parameters:{
+                  type:'OBJECT',
+                  properties:{
+                    permintaan:{type:'STRING',description:'Permintaan pengguna secara lengkap (mis. "cek CPU dan RAM laptop", "cek jaringan wifi", "lihat daftar file workspace").'}
+                  },
+                  required:['permintaan']
+                }
+              },{
                 name:'matikan_mik_zandila',
                 description:'Panggil alat ini SEGERA jika pengguna meminta mematikan mikrofon, menghentikan obrolan suara dua arah, atau menutup sesi suara live (misalnya "matikan miknya", "matiin mic", "tutup mik", "tutup panggilan", "stop live", "berhenti bicara").',
                 parameters:{
@@ -3727,6 +3960,18 @@
               else if(fc.name==='atur_pengingat_zandila'){
                 const res=scheduleLocalReminder(fc?.args?.pesan,fc?.args?.menit);
                 try{if(liveWs&&liveWs.readyState===1)liveWs.send(JSON.stringify({toolResponse:{functionResponses:[{id:fc.id,name:fc.name,response:{result:res}}]}}));}catch(e){}
+              }
+              else if(fc.name==='jalankan_agen_nova'){
+                const reqText=String(fc?.args?.permintaan||'').trim();
+                (async()=>{
+                  let res={ok:false,error:'Bridge NOVA Agent tidak tersedia.'};
+                  try{
+                    if(window.NOVA_AGENT_BRIDGE&&typeof window.NOVA_AGENT_BRIDGE.runVoiceTool==='function'){
+                      res=await window.NOVA_AGENT_BRIDGE.runVoiceTool(reqText);
+                    }
+                  }catch(e){res={ok:false,error:String(e?.message||e)};}
+                  try{if(liveWs&&liveWs.readyState===1)liveWs.send(JSON.stringify({toolResponse:{functionResponses:[{id:fc.id,name:fc.name,response:{result:res}}]}}));}catch(e){}
+                })();
               }
               else if(fc.name==='matikan_mik_zandila'){
                 try{if(liveWs&&liveWs.readyState===1)liveWs.send(JSON.stringify({toolResponse:{functionResponses:[{id:fc.id,name:fc.name,response:{status:'closing'}}]}}));}catch(e){}

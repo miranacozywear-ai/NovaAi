@@ -1010,6 +1010,380 @@
     else if (state.tab === 'security') renderSecurityTab(body);
   }
 
+  async function executeSingleBridgeStep(step, approved = false, context = {}) {
+    if (state.aborted || state.companionHalted) {
+      return {
+        stepId: step.id,
+        title: step.title,
+        tool: step.tool,
+        agentRole: step.agentRole || 'executor',
+        ok: false,
+        error: 'Emergency Stop sedang aktif. Eksekusi dibatalkan.'
+      };
+    }
+    const t0 = Date.now();
+    const priorEvidence = Array.isArray(context.priorEvidence) ? context.priorEvidence : [];
+    const goal = String(context.goal || step.title || '');
+    const history = Array.isArray(context.conversationHistory) ? context.conversationHistory : [];
+    try {
+      let res;
+      if (step.tool === 'reasoning.synthesize' || step.target === 'cloud') {
+        const isStrictOffline = state.policy === 'offline-local' || navigator.onLine === false;
+        const preferLocal = isStrictOffline || state.policy === 'local-first';
+        const ollamaReady = Boolean(state.companionConnected && state.diagnostics?.ollama?.running && state.diagnostics?.ollama?.models?.length);
+        const evLines = priorEvidence.filter(e => e.ok).map((e, i) => `[Bukti ${i + 1} · ${e.tool}]: ${typeof e.output === 'string' ? e.output : JSON.stringify(e.data || e.output)}`).join('\n\n');
+        const histLines = history.slice(-6).map(h => `${h.role === 'user' ? 'Pengguna' : 'NOVA'}: ${String(h.text || '').slice(0, 220)}`).join('\n');
+        const promptBody = [
+          'Permintaan pengguna: ' + goal,
+          histLines ? ('Riwayat percakapan terakhir:\n' + histLines) : '',
+          evLines ? ('Data/bukti eksekusi nyata:\n' + evLines) : '',
+          'Instruksi tugas: ' + (step.args?.instruction || step.args?.prompt || goal)
+        ].filter(Boolean).join('\n\n');
+
+        let synthesized = '';
+        let usedProvider = '';
+        if (!preferLocal && navigator.onLine !== false) {
+          try {
+            const cloudRes = await apiAgent({
+              action: 'executeCloudStep',
+              step: { ...step, tool: 'reasoning.synthesize', args: { instruction: promptBody.slice(0, 1480) } },
+              goal,
+              priorEvidence: priorEvidence.map(e => ({ tool: e.tool, output: typeof e.output === 'string' ? e.output : JSON.stringify(e.data || e.output) })),
+              memories: state.memories.slice(0, 8)
+            });
+            synthesized = String(cloudRes?.output || '').trim();
+            usedProvider = cloudRes?.model || 'gemini-cloud';
+          } catch (cloudErr) {
+            // If cloud is unauthenticated/unavailable, try local Ollama (real LLM) before deterministic evidence analyzer!
+            if (ollamaReady) {
+              try {
+                const oRes = await apiCompanion('/api/ollama/chat', {
+                  method: 'POST',
+                  body: {
+                    model: state.diagnostics.ollama.models[0],
+                    system: 'Kamu adalah NOVA AI Analyst. Jawab secara padat, terstruktur, dan substantif (maksimal 250 kata) berbasis bukti nyata yang diberikan dalam bahasa Indonesia. Jangan mengaku tidak bisa mengakses perangkat bila bukti nyata sudah disediakan.',
+                    prompt: promptBody
+                  }
+                });
+                synthesized = String(oRes?.data?.text || '').trim();
+                usedProvider = 'ollama:' + (oRes?.data?.model || state.diagnostics.ollama.models[0]);
+              } catch (ollamaErr) {
+                const grounded = window.NOVA_CHAT_INTENT?.buildEvidenceGroundedAnalysis
+                  ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(goal, priorEvidence, { contextText: (step.args?.instruction || '') + ' ' + goal })
+                  : '';
+                if (grounded) {
+                  synthesized = grounded;
+                  usedProvider = 'evidence-analyzer-local';
+                } else {
+                  throw ollamaErr;
+                }
+              }
+            } else {
+              const grounded = window.NOVA_CHAT_INTENT?.buildEvidenceGroundedAnalysis
+                ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(goal, priorEvidence)
+                : '';
+              if (grounded) {
+                synthesized = grounded;
+                usedProvider = 'evidence-analyzer-local';
+              } else {
+                throw cloudErr;
+              }
+            }
+          }
+        } else if (ollamaReady) {
+          const oRes = await apiCompanion('/api/ollama/chat', {
+            method: 'POST',
+            body: {
+              model: state.diagnostics.ollama.models[0],
+              system: 'Kamu adalah NOVA AI (mode Lokal Ollama). Susun jawaban/analisis/laporan yang lengkap dan substantif berbasis bukti nyata dalam bahasa Indonesia.',
+              prompt: promptBody
+            }
+          });
+          synthesized = String(oRes?.data?.text || '').trim();
+          usedProvider = 'ollama:' + (oRes?.data?.model || state.diagnostics.ollama.models[0]);
+        } else {
+          const grounded = window.NOVA_CHAT_INTENT?.buildEvidenceGroundedAnalysis
+            ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(goal, priorEvidence)
+            : '';
+          if (grounded) {
+            synthesized = grounded;
+            usedProvider = 'evidence-analyzer-local';
+          } else {
+            throw new Error('Mode Offline Lokal aktif tetapi Ollama belum berjalan dan tidak ada bukti lokal untuk dianalisis.');
+          }
+        }
+        res = { ok: true, output: synthesized, data: { provider: usedProvider }, ms: Date.now() - t0 };
+      } else if (step.target === 'ollama-local' || step.tool === 'ollama.chat') {
+        const memContext = state.memories.slice(0, 6).map(m => '- ' + m.text).join('\n');
+        const evLines = priorEvidence.filter(e => e.ok).map((e, i) => `[Bukti ${i + 1} · ${e.tool}]: ${typeof e.output === 'string' ? e.output : JSON.stringify(e.data || e.output)}`).join('\n\n');
+        const oRes = await apiCompanion('/api/ollama/chat', {
+          method: 'POST',
+          body: {
+            model: state.diagnostics?.ollama?.models?.[0] || '',
+            system: 'Kamu adalah NOVA AI (mode Lokal Ollama). Jawab akurat, substantif, dan lengkap dalam bahasa Indonesia.' + (memContext ? ('\nMemori pengguna:\n' + memContext) : ''),
+            prompt: [evLines ? ('Data nyata:\n' + evLines) : '', step.args?.prompt || step.args?.instruction || goal].filter(Boolean).join('\n\n')
+          }
+        });
+        res = { ok: true, output: oRes.data.text, data: { model: oRes.data.model }, ms: oRes.data.ms };
+      } else {
+        if (!state.companionConnected) {
+          throw new Error('Desktop Companion belum terhubung.');
+        }
+        let approvalId = null;
+        if (step.requiresApproval) {
+          if (!approved) throw new Error('Langkah sensitif memerlukan persetujuan pengguna terlebih dahulu.');
+          const prev = await apiCompanion('/api/tools/preview', {
+            method: 'POST',
+            body: { tool: step.tool, args: step.args || {} }
+          });
+          approvalId = prev.data.approvalId;
+        }
+        const exec = await apiCompanion('/api/tools/execute', {
+          method: 'POST',
+          body: { tool: step.tool, args: step.args || {}, approved: Boolean(approved), approvalId }
+        });
+        res = exec.data;
+      }
+      return {
+        stepId: step.id,
+        title: step.title,
+        tool: step.tool,
+        agentRole: step.agentRole || 'executor',
+        ok: true,
+        output: res.output,
+        data: res.data || null,
+        rollbackId: res.rollbackId || null,
+        ms: res.ms || (Date.now() - t0)
+      };
+    } catch (err) {
+      return {
+        stepId: step.id,
+        title: step.title,
+        tool: step.tool,
+        agentRole: step.agentRole || 'executor',
+        ok: false,
+        error: String(err && err.message ? err.message : err),
+        ms: Date.now() - t0
+      };
+    }
+  }
+
+  function buildAgentBridge() {
+    return {
+      getStatus() {
+        return {
+          companionConnected: Boolean(state.companionConnected),
+          companionHalted: Boolean(state.companionHalted),
+          aborted: Boolean(state.aborted),
+          policy: state.policy,
+          lnaPermission: state.lnaPermission,
+          authStatus: state.authStatus,
+          diagnostics: state.diagnostics ? {
+            hostname: state.diagnostics.hostname,
+            cpuModel: state.diagnostics.cpuModel,
+            cpuCores: state.diagnostics.cpuCores,
+            freeMemMB: state.diagnostics.freeMemMB,
+            totalMemMB: state.diagnostics.totalMemMB,
+            usedMemPercent: state.diagnostics.usedMemPct ?? state.diagnostics.usedMemPercent,
+            ollamaRunning: Boolean(state.diagnostics.ollama?.running),
+            ollamaModels: state.diagnostics.ollama?.models || []
+          } : null
+        };
+      },
+      openHubTab(tabName) {
+        if (tabName) state.tab = tabName;
+        toggleHub(true);
+      },
+      detectIntent(text, conversationHistory = []) {
+        if (!window.NOVA_CHAT_INTENT || typeof window.NOVA_CHAT_INTENT.detectChatAgentIntent !== 'function') {
+          return { shouldUseAgent: false, needsClarification: false, reason: 'intent_module_missing', requiresCompanion: false, steps: [] };
+        }
+        return window.NOVA_CHAT_INTENT.detectChatAgentIntent(text, {
+          companionConnected: state.companionConnected,
+          routingPolicy: state.policy,
+          isOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+          conversationHistory
+        });
+      },
+      async runMainChatTurn(text, opts = {}) {
+        const conversationHistory = Array.isArray(opts.conversationHistory) ? opts.conversationHistory : [];
+        const intent = this.detectIntent(text, conversationHistory);
+        if (!intent.shouldUseAgent) {
+          return { handled: false, intent };
+        }
+        if (intent.needsClarification) {
+          return {
+            handled: true,
+            ok: true,
+            needsClarification: true,
+            intent,
+            evidence: [],
+            pendingApprovalSteps: [],
+            summary: '❓ **Klarifikasi Diperlukan:** ' + intent.clarifyingQuestion
+          };
+        }
+        if (state.aborted || state.companionHalted) {
+          return {
+            handled: true,
+            ok: false,
+            blockedByEmergencyStop: true,
+            intent,
+            evidence: [],
+            pendingApprovalSteps: [],
+            summary: '⛔ **Emergency Stop sedang aktif.** Eksekusi agent dan tool perangkat diblokir demi keamanan. Nonaktifkan Emergency Stop di **Agent Hub → Keamanan & Audit** untuk melanjutkan.'
+          };
+        }
+        if (intent.requiresCompanion && !state.companionConnected && _companionTokenMemory) {
+          await refreshCompanion(true);
+        }
+        if (intent.requiresCompanion && !state.companionConnected) {
+          return {
+            handled: true,
+            ok: false,
+            companionMissing: true,
+            intent,
+            evidence: [],
+            pendingApprovalSteps: [],
+            summary: '⚠️ **Akses perangkat belum terhubung (Desktop Companion terputus).** Saya tidak akan menebak atau mengarang data perangkat. Hubungkan **NOVA Desktop Companion** (`127.0.0.1:47821`) lewat tab **Perangkat & PC**, lalu ulangi permintaan ini.'
+          };
+        }
+
+        // Execute -> Observe -> Hydrate Dynamic Content -> Verify -> Correct (max 2 retries)
+        const steps = intent.steps.map(s => ({ ...s, args: { ...(s.args || {}) } }));
+        const evidence = [];
+        const pendingApprovalSteps = [];
+        let lastSubstantiveText = '';
+
+        for (const step of steps) {
+          if (step.tool === 'files.write' && (step.contentFromPriorStep || !String(step.args?.content || '').trim())) {
+            let content = lastSubstantiveText;
+            if (!content || content.length < 100) {
+              content = window.NOVA_CHAT_INTENT?.buildEvidenceGroundedAnalysis
+                ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(text, evidence)
+                : '';
+            }
+            if (!content || content.length < 100) {
+              // Fallback: pull last substantive NOVA response from conversation history if user said "simpan analisis tadi ke file X"
+              const prevNova = [...conversationHistory].reverse().find(h => h.role === 'assistant' && String(h.text || '').length >= 120);
+              if (prevNova) content = prevNova.text;
+            }
+            step.args.content = content;
+            const snippet = String(content || '').trim().slice(0, 180).replace(/\s+/g, ' ');
+            step.preview = `Menyimpan dokumen "${step.args.path}" (${(content || '').length} karakter) ke NovaWorkspace. Cuplikan: "${snippet}${content.length > 180 ? '…' : ''}"`;
+          }
+
+          if (step.requiresApproval) {
+            pendingApprovalSteps.push(step);
+            continue;
+          }
+          if (typeof opts.onProgress === 'function') {
+            try { opts.onProgress(step); } catch (e) {}
+          }
+          const res = await executeSingleBridgeStep(step, false, { goal: text, priorEvidence: evidence, conversationHistory });
+          evidence.push(res);
+          if (res.ok && (step.tool === 'reasoning.synthesize' || step.tool === 'ollama.chat') && typeof res.output === 'string') {
+            lastSubstantiveText = res.output.trim();
+          }
+        }
+
+        // Verify -> Correct loop (bounded max 2 safe retries on recoverable quality/grounding issues)
+        let acceptance = window.NOVA_CHAT_INTENT?.evaluateAcceptance
+          ? window.NOVA_CHAT_INTENT.evaluateAcceptance(text, steps, evidence)
+          : { verified: true, recoverable: false, issues: [] };
+        let repairAttempts = 0;
+        while (!acceptance.verified && acceptance.recoverable && repairAttempts < 2) {
+          repairAttempts++;
+          const grounded = window.NOVA_CHAT_INTENT?.buildEvidenceGroundedAnalysis
+            ? window.NOVA_CHAT_INTENT.buildEvidenceGroundedAnalysis(text, evidence)
+            : '';
+          const synthIdx = evidence.findIndex(e => e.tool === 'reasoning.synthesize' || e.tool === 'ollama.chat');
+          if (grounded) {
+            if (synthIdx >= 0) {
+              evidence[synthIdx] = { ...evidence[synthIdx], ok: true, output: grounded, repaired: true };
+            } else {
+              evidence.push({ stepId: 'repair-' + repairAttempts, title: 'Analisis & Perbaikan Otomatis Berbasis Bukti', tool: 'reasoning.synthesize', agentRole: 'verifier', ok: true, output: grounded, repaired: true });
+            }
+            lastSubstantiveText = grounded;
+            for (const pStep of pendingApprovalSteps) {
+              if (pStep.tool === 'files.write') {
+                pStep.args.content = grounded;
+                const sn = grounded.slice(0, 180).replace(/\s+/g, ' ');
+                pStep.preview = `Menyimpan dokumen terverifikasi "${pStep.args.path}" (${grounded.length} karakter). Cuplikan: "${sn}…"`;
+              }
+            }
+          }
+          acceptance = window.NOVA_CHAT_INTENT.evaluateAcceptance(text, steps, evidence);
+        }
+
+        const formatter = window.NOVA_CHAT_INTENT?.formatExecutionSummary;
+        let summary = evidence.length && formatter
+          ? formatter(text, evidence)
+          : '';
+        if (pendingApprovalSteps.length) {
+          const approveIntro = pendingApprovalSteps.map(s => `- **${s.title}** (\`${s.tool}\` · risiko \`${s.riskLevel}\`): ${s.preview}`).join('\n');
+          summary = (summary ? summary + '\n\n' : '') + `🔐 **Menunggu Persetujuan Anda sebelum eksekusi:**\n${approveIntro}`;
+        }
+        if (!summary) {
+          summary = '⚠️ Eksekusi agent tidak menghasilkan bukti yang valid.';
+        }
+
+        refreshCompanion(true);
+        const allOk = evidence.every(e => e.ok);
+        return {
+          handled: true,
+          ok: allOk,
+          verified: acceptance.verified,
+          repairAttempts,
+          acceptance,
+          awaitingApproval: pendingApprovalSteps.length > 0,
+          intent,
+          evidence,
+          pendingApprovalSteps,
+          summary
+        };
+      },
+      async approveAndExecuteStep(step) {
+        const res = await executeSingleBridgeStep(step, true, { goal: step.title });
+        const formatter = window.NOVA_CHAT_INTENT?.formatStepOutput;
+        refreshCompanion(true);
+        return {
+          ...res,
+          formatted: formatter ? formatter(res) : (res.ok ? 'Berhasil dieksekusi.' : ('Gagal: ' + res.error))
+        };
+      },
+      async rollbackAction(rollbackId) {
+        const r = await apiCompanion('/api/rollback', { method: 'POST', body: { rollbackId } });
+        refreshCompanion(true);
+        return r.data;
+      },
+      async runVoiceTool(goal) {
+        const turn = await this.runMainChatTurn(goal);
+        if (!turn.handled) {
+          return { ok: false, error: 'Permintaan tidak cocok dengan tool perangkat/agent NOVA.' };
+        }
+        if (turn.needsClarification) {
+          return { ok: true, needsClarification: true, message: turn.summary };
+        }
+        if (turn.companionMissing) {
+          return { ok: false, companionMissing: true, message: 'Desktop Companion belum terhubung. Minta pengguna menghubungkan Desktop Companion di tab Perangkat & PC.' };
+        }
+        if (turn.blockedByEmergencyStop) {
+          return { ok: false, blockedByEmergencyStop: true, message: 'Emergency Stop sedang aktif.' };
+        }
+        return {
+          ok: turn.ok,
+          verified: turn.verified,
+          awaitingApproval: turn.awaitingApproval,
+          evidence: turn.evidence,
+          pendingApprovalSteps: turn.pendingApprovalSteps.map(s => ({ title: s.title, tool: s.tool, preview: s.preview })),
+          summary: turn.summary
+        };
+      }
+    };
+  }
+
+  window.NOVA_AGENT_BRIDGE = buildAgentBridge();
+
   window.addEventListener('DOMContentLoaded', () => {
     injectEntryButtons();
     probeLocalNetworkPermission();

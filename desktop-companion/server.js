@@ -45,6 +45,15 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
   const security = createSecurityManager(stateDir);
   const scheduler = createScheduler(security.stateDir, async (task) => {
     if (security.isHalted()) return;
+    if (task.kind === 'agenda' || task.action === 'agenda.reminder') {
+      security.logAudit({
+        action: 'agenda.triggered',
+        tool: 'agenda.reminder',
+        status: 'ok',
+        detail: `Pengingat agenda terpicu: "${task.name}" (${task.id}) · Jadwal: ${task.scheduledFor || '-'}${task.notes ? ' · ' + task.notes : ''}`
+      });
+      return;
+    }
     try {
       const res = await executeLocalTool(task.action, {}, security, scheduler, fetchImpl);
       security.logAudit({ action: 'scheduler.run', tool: task.action, status: 'ok', detail: `Jadwal "${task.name}" (${task.id}): ${res.output}` });
