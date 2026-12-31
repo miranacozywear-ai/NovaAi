@@ -1,0 +1,743 @@
+(function () {
+  'use strict';
+
+  /**
+   * NOVA AI — Autonomous Agent Hub, Dynamic Model Router, Desktop Companion Bridge,
+   * Long-Term Memory Manager, Performance Dashboard & Security Controls.
+   * Zero dummy buttons: every action connects to /api/agent or 127.0.0.1:47821 Companion.
+   */
+
+  const KEYS = {
+    POLICY: 'nova_routing_policy_v1',
+    MEMORY: 'nova_long_term_memory_v1',
+    COMPANION_URL: 'nova_companion_url_v1',
+    COMPANION_TOKEN: 'nova_companion_token_v1'
+  };
+
+  const state = {
+    open: false,
+    tab: 'agent',
+    policy: localStorage.getItem(KEYS.POLICY) || 'auto',
+    companionUrl: localStorage.getItem(KEYS.COMPANION_URL) || 'http://127.0.0.1:47821',
+    companionToken: localStorage.getItem(KEYS.COMPANION_TOKEN) || '',
+    companionConnected: false,
+    companionHalted: false,
+    diagnostics: null,
+    schedules: [],
+    audit: [],
+    memories: loadMemories(),
+    currentPlan: null,
+    stepStates: {},
+    evidence: [],
+    finalReport: null,
+    running: false,
+    aborted: false
+  };
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function loadMemories() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(KEYS.MEMORY) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+
+  function saveMemories() {
+    localStorage.setItem(KEYS.MEMORY, JSON.stringify(state.memories));
+    // Expose merged summary for main Nova AI chat memory injection
+    window.NOVA_LONG_TERM_MEMORY = state.memories.map(m => m.text).join('\n').slice(0, 800);
+  }
+  saveMemories();
+
+  async function apiAgent(payload) {
+    const resp = await fetch('/api/agent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const json = await resp.json().catch(() => ({ ok: false, error: 'Respons server tidak valid.' }));
+    if (!json.ok) throw new Error(json.error || 'Permintaan agent gagal.');
+    return json.data;
+  }
+
+  async function apiCompanion(path, { method = 'GET', body = null } = {}) {
+    if (!state.companionToken) throw new Error('Pairing Token Desktop Companion belum diisi.');
+    const url = state.companionUrl.replace(/\/+$/, '') + path;
+    const opts = {
+      method,
+      headers: { 'X-Nova-Token': state.companionToken }
+    };
+    if (body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const resp = await fetch(url, opts);
+    const json = await resp.json().catch(() => ({ ok: false, error: 'Respons Companion tidak valid.' }));
+    if (!resp.ok || !json.ok) throw new Error(json.error || ('Companion HTTP ' + resp.status));
+    return json;
+  }
+
+  async function refreshCompanion(silent = true) {
+    if (!state.companionToken) {
+      state.companionConnected = false;
+      state.diagnostics = null;
+      updateHeaderBadge();
+      return false;
+    }
+    try {
+      const diag = await apiCompanion('/api/diagnostics');
+      state.companionConnected = true;
+      state.companionHalted = Boolean(diag.halted);
+      state.diagnostics = diag.data;
+      const [aud, sch] = await Promise.all([
+        apiCompanion('/api/audit').catch(() => ({ data: [] })),
+        apiCompanion('/api/schedules').catch(() => ({ data: [] }))
+      ]);
+      state.audit = aud.data || [];
+      state.schedules = sch.data || [];
+      updateHeaderBadge();
+      return true;
+    } catch (e) {
+      state.companionConnected = false;
+      state.diagnostics = null;
+      updateHeaderBadge();
+      if (!silent) throw e;
+      return false;
+    }
+  }
+
+  function updateHeaderBadge() {
+    const dot = document.getElementById('novaAgentDot');
+    const lbl = document.getElementById('novaAgentLbl');
+    if (!dot || !lbl) return;
+    dot.className = 'nova-agent-dot ' + (
+      state.companionHalted ? 'halted' :
+      state.running ? 'running' :
+      state.companionConnected ? 'online' : ''
+    );
+    lbl.textContent = state.companionHalted ? 'STOP' :
+      state.running ? 'Agen Aktif' :
+      state.companionConnected ? 'Agent · PC Aktif' : 'Agent Hub';
+  }
+
+  function injectEntryButtons() {
+    const headerRight = document.querySelector('#appHeader .header-right');
+    if (headerRight && !document.getElementById('novaAgentHubBtn')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'novaAgentHubBtn';
+      btn.className = 'nova-agent-pill';
+      btn.title = 'Buka NOVA Autonomous Agent Hub, Model Router & Desktop Companion';
+      btn.innerHTML = '<span class="nova-agent-dot" id="novaAgentDot"></span><span id="novaAgentLbl">Agent Hub</span>';
+      btn.addEventListener('click', () => toggleHub(true));
+      headerRight.prepend(btn);
+    }
+
+    const sideTools = document.querySelector('.sidebar-tools');
+    if (sideTools && !document.getElementById('sideAgentHubBtn')) {
+      const sBtn = document.createElement('button');
+      sBtn.type = 'button';
+      sBtn.id = 'sideAgentHubBtn';
+      sBtn.className = 'side-btn';
+      sBtn.innerHTML = '<span class="side-symbol" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span><span>Agent Hub &amp; PC</span>';
+      sBtn.addEventListener('click', () => toggleHub(true));
+      sideTools.prepend(sBtn);
+    }
+  }
+
+  function ensureDrawer() {
+    if (document.getElementById('novaHubBackdrop')) return;
+    const el = document.createElement('div');
+    el.id = 'novaHubBackdrop';
+    el.className = 'nova-hub-backdrop';
+    el.innerHTML = `
+      <aside class="nova-hub-drawer" role="dialog" aria-modal="true" aria-label="NOVA AI Agent Hub">
+        <div class="nova-hub-head">
+          <div class="nova-hub-title">
+            <strong>NOVA Agent Hub</strong>
+            <span class="nova-hub-badge" id="nhModeBadge">Hybrid</span>
+          </div>
+          <div class="nh-row">
+            <button type="button" class="nh-btn danger" id="nhEmergencyBtn" title="Hentikan paksa semua eksekusi agen & perangkat">Stop Darurat</button>
+            <button type="button" class="icon-btn" id="nhCloseBtn" aria-label="Tutup Agent Hub">✕</button>
+          </div>
+        </div>
+        <div class="nova-hub-tabs" id="nhTabs">
+          <button type="button" class="nova-hub-tab active" data-tab="agent">Agen Otonom</button>
+          <button type="button" class="nova-hub-tab" data-tab="model">Model Router</button>
+          <button type="button" class="nova-hub-tab" data-tab="device">Perangkat &amp; PC</button>
+          <button type="button" class="nova-hub-tab" data-tab="memory">Memori (${state.memories.length})</button>
+          <button type="button" class="nova-hub-tab" data-tab="security">Keamanan &amp; Audit</button>
+        </div>
+        <div class="nova-hub-body" id="nhBody"></div>
+      </aside>
+    `;
+    document.body.appendChild(el);
+
+    el.addEventListener('click', (e) => { if (e.target === el) toggleHub(false); });
+    document.getElementById('nhCloseBtn').addEventListener('click', () => toggleHub(false));
+    document.getElementById('nhEmergencyBtn').addEventListener('click', handleEmergencyStop);
+    document.getElementById('nhTabs').querySelectorAll('.nova-hub-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.tab = btn.dataset.tab;
+        renderHub();
+      });
+    });
+  }
+
+  function toggleHub(force) {
+    ensureDrawer();
+    state.open = typeof force === 'boolean' ? force : !state.open;
+    const bg = document.getElementById('novaHubBackdrop');
+    if (bg) bg.classList.toggle('open', state.open);
+    if (state.open) {
+      refreshCompanion(true).then(() => renderHub());
+      renderHub();
+    }
+  }
+
+  async function handleEmergencyStop() {
+    state.aborted = true;
+    state.running = false;
+    if (state.companionConnected) {
+      try {
+        await apiCompanion('/api/emergency-stop', { method: 'POST', body: { reason: 'Emergency Stop dari NOVA Agent Hub' } });
+        state.companionHalted = true;
+      } catch (e) {}
+    }
+    updateHeaderBadge();
+    renderHub();
+  }
+
+  async function planGoal(goal) {
+    state.aborted = false;
+    state.evidence = [];
+    state.finalReport = null;
+    state.stepStates = {};
+    const ollama = state.diagnostics?.ollama;
+    const plan = await apiAgent({
+      action: 'plan',
+      goal,
+      memories: state.memories.slice(0, 12),
+      companionConnected: state.companionConnected,
+      allowedDirs: state.diagnostics?.allowedDirs || [],
+      routingPolicy: state.policy,
+      localAvailable: Boolean(ollama?.running),
+      localModels: ollama?.models || [],
+      hardware: state.diagnostics ? { freeMemMB: state.diagnostics.freeMemMB, totalMemMB: state.diagnostics.totalMemMB } : null
+    });
+    state.currentPlan = plan;
+    for (const step of plan.steps) {
+      state.stepStates[step.id] = { status: step.requiresApproval ? 'awaiting_approval' : 'pending' };
+    }
+    renderHub();
+  }
+
+  async function runStep(step, approved = false) {
+    if (state.aborted) throw new Error('Dibatalkan oleh Emergency Stop.');
+    state.stepStates[step.id] = { status: 'running' };
+    renderHub();
+
+    try {
+      let res;
+      if (step.target === 'desktop-companion') {
+        if (!state.companionConnected) {
+          throw new Error('Langkah lokal membutuhkan NOVA Desktop Companion terhubung (tab Perangkat & PC).');
+        }
+        let approvalId = null;
+        if (step.requiresApproval) {
+          if (!approved) throw new Error('Langkah sensitif belum disetujui pengguna.');
+          const prev = await apiCompanion('/api/tools/preview', {
+            method: 'POST',
+            body: { tool: step.tool, args: step.args }
+          });
+          approvalId = prev.data.approvalId;
+        }
+        const exec = await apiCompanion('/api/tools/execute', {
+          method: 'POST',
+          body: { tool: step.tool, args: step.args, approved: Boolean(approved), approvalId }
+        });
+        res = exec.data;
+      } else {
+        // Cloud step (or Ollama local synthesis if routing chose ollama!)
+        const useOllama = state.currentPlan?.routing?.provider === 'ollama' && step.tool === 'reasoning.synthesize' && state.companionConnected;
+        if (useOllama) {
+          const oRes = await apiCompanion('/api/ollama/chat', {
+            method: 'POST',
+            body: {
+              model: state.currentPlan.routing.model,
+              system: 'Kamu adalah NOVA AI (mode Ollama lokal). Jawab padat, jelas, dan berbasis fakta dalam bahasa Indonesia.',
+              prompt: step.args?.instruction || state.currentPlan.goal
+            }
+          });
+          res = { ok: true, tool: 'ollama.chat', model: oRes.data.model, ms: oRes.data.ms, output: oRes.data.text };
+        } else {
+          res = await apiAgent({
+            action: 'executeCloudStep',
+            step,
+            goal: state.currentPlan.goal,
+            priorEvidence: state.evidence,
+            memories: state.memories.slice(0, 8),
+            modelId: state.currentPlan?.routing?.provider === 'gemini' ? state.currentPlan.routing.model : ''
+          });
+        }
+      }
+      state.stepStates[step.id] = { status: 'done', result: res };
+      state.evidence.push({ stepId: step.id, title: step.title, tool: step.tool, ok: true, output: res.output, rollbackId: res.rollbackId });
+    } catch (err) {
+      const msg = String(err.message || err);
+      state.stepStates[step.id] = { status: 'failed', error: msg };
+      state.evidence.push({ stepId: step.id, title: step.title, tool: step.tool, ok: false, error: msg });
+    }
+    renderHub();
+  }
+
+  async function executeSafeStepsAndVerify(approveAll = false) {
+    if (!state.currentPlan || state.running) return;
+    state.running = true;
+    state.aborted = false;
+    updateHeaderBadge();
+    renderHub();
+
+    for (const step of state.currentPlan.steps) {
+      if (state.aborted) break;
+      const st = state.stepStates[step.id]?.status;
+      if (st === 'done' || st === 'rejected') continue;
+      if (step.requiresApproval && !approveAll) {
+        state.stepStates[step.id] = { status: 'awaiting_approval' };
+        renderHub();
+        continue;
+      }
+      await runStep(step, approveAll);
+    }
+
+    const allResolved = state.currentPlan.steps.every(s => ['done', 'failed', 'rejected'].includes(state.stepStates[s.id]?.status));
+    if (allResolved && !state.aborted) {
+      try {
+        state.finalReport = await apiAgent({
+          action: 'verify',
+          goal: state.currentPlan.goal,
+          steps: state.currentPlan.steps,
+          evidence: state.evidence
+        });
+      } catch (e) {
+        state.finalReport = { verified: false, report: 'Verifikasi gagal: ' + e.message };
+      }
+    }
+
+    state.running = false;
+    updateHeaderBadge();
+    if (state.companionConnected) await refreshCompanion(true);
+    renderHub();
+  }
+
+  function renderAgentTab(body) {
+    const plan = state.currentPlan;
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Autonomous Task Runner</span>
+          <span class="nh-tag">Analyze → Plan → Approve → Verify</span>
+        </div>
+        <textarea class="nh-textarea" id="nhGoalInput" placeholder="Contoh: Cek performa PC & status Ollama, atau riset tren AI 2026 lalu buat ringkasan rencana kerja...">${esc(plan?.goal || '')}</textarea>
+        <div class="nh-row">
+          <button type="button" class="nh-btn primary" id="nhPlanBtn">${state.running ? 'Memproses…' : '1. Analisis & Buat Rencana'}</button>
+          ${plan ? `<button type="button" class="nh-btn ok" id="nhRunSafeBtn" ${state.running ? 'disabled' : ''}>2. Jalankan Langkah Aman</button>` : ''}
+          ${plan && plan.hasSensitiveSteps ? `<button type="button" class="nh-btn" id="nhApproveAllBtn" ${state.running ? 'disabled' : ''}>Setujui &amp; Jalankan Semua</button>` : ''}
+        </div>
+        <div class="nh-muted" id="nhAgentErr" style="color:#ef4444;"></div>
+      </div>
+      ${plan ? `
+        <div class="nh-card">
+          <div class="nh-card-head">
+            <span>Rencana ${esc(plan.planId)}</span>
+            <span class="nh-tag">${esc(plan.routing?.provider || 'gemini')} · ${esc(plan.routing?.model || 'auto')}</span>
+          </div>
+          <div class="nh-muted">${esc(plan.analysis)}</div>
+          <div class="nh-muted">Routing: ${(plan.routing?.reasons || []).map(esc).join(' ')}</div>
+        </div>
+        <div class="nh-list" id="nhStepList">
+          ${plan.steps.map(step => {
+            const st = state.stepStates[step.id] || { status: 'pending' };
+            const riskCls = 'risk-' + (step.riskLevel || 'low');
+            return `
+              <div class="nh-step ${esc(st.status)}">
+                <div class="nh-step-top">
+                  <strong style="font-size:13px;">${step.order}. ${esc(step.title)}</strong>
+                  <div class="nh-row">
+                    <span class="nh-tag">${esc(step.agentRole)}</span>
+                    <span class="nh-tag ${riskCls}">${esc(step.tool)}</span>
+                  </div>
+                </div>
+                <div class="nh-muted">Preview: ${esc(step.preview)}</div>
+                ${step.requiresApproval && st.status === 'awaiting_approval' ? `
+                  <div class="nh-row">
+                    <button type="button" class="nh-btn ok" data-approve="${esc(step.id)}">✓ Setujui &amp; Eksekusi</button>
+                    <button type="button" class="nh-btn danger" data-reject="${esc(step.id)}">✕ Tolak</button>
+                  </div>
+                ` : ''}
+                ${st.result ? `
+                  <div class="nh-output">${esc(st.result.output || '')}</div>
+                  ${st.result.rollbackId ? `<button type="button" class="nh-btn danger" data-rollback="${esc(st.result.rollbackId)}">↺ Rollback (${esc(st.result.rollbackId)})</button>` : ''}
+                ` : ''}
+                ${st.error ? `<div class="nh-output" style="color:#ef4444;">Gagal: ${esc(st.error)}</div>` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+      ${state.finalReport ? `
+        <div class="nh-card">
+          <div class="nh-card-head">
+            <span>Laporan Verifier Agent</span>
+            <span class="nh-tag ${state.finalReport.verified ? 'risk-low' : 'risk-medium'}">${state.finalReport.verified ? 'TERVERIFIKASI' : 'SEBAGIAN / PERLU CEK'}</span>
+          </div>
+          <div class="nh-output">${esc(state.finalReport.report || '')}</div>
+        </div>
+      ` : ''}
+    `;
+
+    document.getElementById('nhPlanBtn').addEventListener('click', async () => {
+      const g = document.getElementById('nhGoalInput').value.trim();
+      const errEl = document.getElementById('nhAgentErr');
+      if (!g) { errEl.textContent = 'Masukkan tujuan tugas terlebih dahulu.'; return; }
+      errEl.textContent = '';
+      document.getElementById('nhPlanBtn').disabled = true;
+      try { await planGoal(g); } catch (e) { errEl.textContent = e.message; }
+      finally { const b = document.getElementById('nhPlanBtn'); if (b) b.disabled = false; }
+    });
+
+    document.getElementById('nhRunSafeBtn')?.addEventListener('click', () => executeSafeStepsAndVerify(false));
+    document.getElementById('nhApproveAllBtn')?.addEventListener('click', () => executeSafeStepsAndVerify(true));
+
+    body.querySelectorAll('[data-approve]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const step = state.currentPlan.steps.find(s => s.id === btn.dataset.approve);
+        if (!step) return;
+        state.running = true; updateHeaderBadge();
+        await runStep(step, true);
+        state.running = false; updateHeaderBadge();
+        await executeSafeStepsAndVerify(false);
+      });
+    });
+    body.querySelectorAll('[data-reject]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.stepStates[btn.dataset.reject] = { status: 'rejected', error: 'Ditolak oleh pengguna.' };
+        state.evidence.push({ stepId: btn.dataset.reject, tool: 'rejected', ok: false, error: 'Ditolak pengguna' });
+        renderHub();
+      });
+    });
+    body.querySelectorAll('[data-rollback]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          const rb = await apiCompanion('/api/rollback', { method: 'POST', body: { rollbackId: btn.dataset.rollback } });
+          alert('Rollback berhasil: ' + rb.data.filePath);
+          await refreshCompanion(true);
+          renderHub();
+        } catch (e) { alert('Rollback gagal: ' + e.message); }
+      });
+    });
+  }
+
+  function renderModelTab(body) {
+    const policies = [
+      ['auto', 'Otomatis Cerdas (Hybrid Lokal + Cloud)'],
+      ['local-first', 'Prioritas Lokal (Ollama Gratis, Fallback Cloud)'],
+      ['cloud-fast', 'Cloud Cepat (Hemat Token & Latensi Rendah)'],
+      ['cloud-deep', 'Cloud Penalaran Mendalam (Thinking Tinggi)'],
+      ['offline-local', 'Offline Lokal Saja (Ollama Tanpa Internet)']
+    ];
+    const ollama = state.diagnostics?.ollama;
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Kebijakan Dynamic Model Router</span>
+          <span class="nh-tag">${esc(state.policy)}</span>
+        </div>
+        <select class="nh-select" id="nhPolicySel">
+          ${policies.map(([id, label]) => `<option value="${id}" ${state.policy === id ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+        </select>
+        <div class="nh-muted">Router memilih model secara otomatis berdasarkan kompleksitas tugas, biaya API, kebutuhan visual, RAM perangkat, privasi, dan ketersediaan Ollama lokal.</div>
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head"><span>Simulasi Keputusan Routing</span></div>
+        <input class="nh-input" id="nhRouteTestIn" placeholder="Ketik contoh prompt untuk melihat model yang dipilih..." />
+        <button type="button" class="nh-btn primary" id="nhRouteTestBtn">Cek Keputusan Router</button>
+        <div class="nh-output" id="nhRouteTestOut" hidden></div>
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Status Ollama Lokal (Offline AI)</span>
+          <span class="nh-tag ${ollama?.running ? 'risk-low' : 'risk-medium'}">${ollama?.running ? 'AKTIF' : 'BELUM TERDETEKSI'}</span>
+        </div>
+        <div class="nh-muted">${ollama?.running ? ('Model terpasang: ' + (ollama.models.join(', ') || 'belum ada model')) : 'Hubungkan NOVA Desktop Companion dan jalankan Ollama (127.0.0.1:11434) untuk mengaktifkan AI lokal gratis & offline.'}</div>
+      </div>
+    `;
+    document.getElementById('nhPolicySel').addEventListener('change', (e) => {
+      state.policy = e.target.value;
+      localStorage.setItem(KEYS.POLICY, state.policy);
+      document.getElementById('nhModeBadge').textContent = state.policy;
+      renderHub();
+    });
+    document.getElementById('nhRouteTestBtn').addEventListener('click', async () => {
+      const out = document.getElementById('nhRouteTestOut');
+      out.hidden = false;
+      out.textContent = 'Menganalisis routing…';
+      try {
+        const dec = await apiAgent({
+          action: 'route',
+          prompt: document.getElementById('nhRouteTestIn').value || 'Halo Nova',
+          policy: state.policy,
+          localAvailable: Boolean(ollama?.running),
+          localModels: ollama?.models || [],
+          hardware: state.diagnostics ? { freeMemMB: state.diagnostics.freeMemMB } : null
+        });
+        out.textContent = `Provider: ${dec.provider}\nModel: ${dec.model || '-'}\nKompleksitas: ${dec.complexity} | Thinking: ${dec.thinking}\nBiaya: ${dec.estimatedCostTier}\nFallback: ${(dec.fallbackChain || []).join(' → ') || '-'}\nAlasan: ${(dec.reasons || []).join(' ')}`;
+      } catch (e) { out.textContent = 'Error: ' + e.message; }
+    });
+  }
+
+  function renderDeviceTab(body) {
+    const d = state.diagnostics;
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Koneksi NOVA Desktop Companion</span>
+          <span class="nh-tag ${state.companionConnected ? 'risk-low' : 'risk-medium'}">${state.companionConnected ? 'TERHUBUNG' : 'TERPUTUS'}</span>
+        </div>
+        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Jalankan <code>npm start</code> di folder <code>desktop-companion</code> lalu tempel Pairing Token.</div>
+        <input class="nh-input" id="nhCompUrl" value="${esc(state.companionUrl)}" placeholder="http://127.0.0.1:47821" />
+        <input class="nh-input" id="nhCompToken" type="password" value="${esc(state.companionToken)}" placeholder="Tempel Pairing Token (nova_...)" />
+        <div class="nh-row">
+          <button type="button" class="nh-btn primary" id="nhCompConnect">Hubungkan &amp; Uji</button>
+          <button type="button" class="nh-btn" id="nhCompDisconnect">Putuskan</button>
+          ${state.companionConnected ? `<button type="button" class="nh-btn danger" id="nhCompRevoke">Cabut &amp; Rotasi Token</button>` : ''}
+        </div>
+        <div class="nh-muted" id="nhCompMsg"></div>
+      </div>
+      ${d ? `
+        <div class="nh-card">
+          <div class="nh-card-head"><span>Dashboard Performa Perangkat</span><span class="nh-tag">${esc(d.platform)} ${esc(d.arch)}</span></div>
+          <div class="nh-muted"><strong>CPU:</strong> ${esc(d.cpuModel)} (${d.cpuCores} core)</div>
+          <div class="nh-muted"><strong>RAM:</strong> ${d.freeMemMB} MB bebas dari ${d.totalMemMB} MB (${d.usedMemPct}% terpakai)</div>
+          <div class="nh-meter"><i style="width:${Math.min(100, d.usedMemPct || 0)}%"></i></div>
+          <div class="nh-muted"><strong>Uptime:</strong> ${d.uptimeMinutes} menit</div>
+          <div class="nh-muted"><strong>Folder Diizinkan:</strong> ${(d.allowedDirs || []).map(esc).join(', ')}</div>
+        </div>
+      ` : ''}
+    `;
+    document.getElementById('nhCompConnect').addEventListener('click', async () => {
+      const msg = document.getElementById('nhCompMsg');
+      state.companionUrl = document.getElementById('nhCompUrl').value.trim() || 'http://127.0.0.1:47821';
+      state.companionToken = document.getElementById('nhCompToken').value.trim();
+      localStorage.setItem(KEYS.COMPANION_URL, state.companionUrl);
+      localStorage.setItem(KEYS.COMPANION_TOKEN, state.companionToken);
+      msg.textContent = 'Menghubungkan ke 127.0.0.1…';
+      try {
+        await refreshCompanion(false);
+        renderHub();
+      } catch (e) { msg.textContent = 'Gagal: ' + e.message; }
+    });
+    document.getElementById('nhCompDisconnect').addEventListener('click', () => {
+      state.companionToken = '';
+      state.companionConnected = false;
+      state.diagnostics = null;
+      localStorage.removeItem(KEYS.COMPANION_TOKEN);
+      updateHeaderBadge();
+      renderHub();
+    });
+    document.getElementById('nhCompRevoke')?.addEventListener('click', async () => {
+      try {
+        const r = await apiCompanion('/api/auth/revoke', { method: 'POST' });
+        state.companionToken = '';
+        state.companionConnected = false;
+        localStorage.removeItem(KEYS.COMPANION_TOKEN);
+        alert(r.message);
+        updateHeaderBadge();
+        renderHub();
+      } catch (e) { alert('Gagal mencabut token: ' + e.message); }
+    });
+  }
+
+  function renderMemoryTab(body) {
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head"><span>Long-Term Memory</span><span class="nh-tag">${state.memories.length} item</span></div>
+        <div class="nh-muted">Preferensi, fakta pribadi, atau konteks proyek yang disimpan di sini otomatis terbaca oleh NOVA AI di chat maupun Agent Runner.</div>
+        <div class="nh-row">
+          <input class="nh-input" id="nhMemInput" placeholder="Contoh: Saya suka penjelasan singkat, fokus Node.js & React..." style="flex:1;" />
+          <button type="button" class="nh-btn primary" id="nhMemAdd">Simpan</button>
+        </div>
+        <div class="nh-row">
+          <button type="button" class="nh-btn" id="nhMemExport">↓ Ekspor JSON (Sinkron HP/PC)</button>
+          <button type="button" class="nh-btn" id="nhMemImportBtn">↑ Impor JSON</button>
+          <input type="file" id="nhMemImportFile" accept="application/json" hidden />
+        </div>
+      </div>
+      <div class="nh-list">
+        ${state.memories.length ? state.memories.map((m, i) => `
+          <div class="nh-item">
+            <div><div>${esc(m.text)}</div><div class="nh-muted" style="font-size:11px;">${esc(m.createdAt || '')}</div></div>
+            <button type="button" class="nh-btn danger" data-del-mem="${i}">Hapus</button>
+          </div>
+        `).join('') : '<div class="nh-muted">Belum ada memori tersimpan.</div>'}
+      </div>
+    `;
+    document.getElementById('nhMemAdd').addEventListener('click', () => {
+      const inp = document.getElementById('nhMemInput');
+      const text = inp.value.trim();
+      if (!text) return;
+      state.memories.unshift({ id: 'MEM-' + Date.now(), text, createdAt: new Date().toLocaleString('id-ID') });
+      saveMemories();
+      renderHub();
+    });
+    body.querySelectorAll('[data-del-mem]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.memories.splice(Number(btn.dataset.delMem), 1);
+        saveMemories();
+        renderHub();
+      });
+    });
+    document.getElementById('nhMemExport').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify({ memories: state.memories, policy: state.policy }, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'nova-ai-sync-backup.json';
+      a.click();
+    });
+    document.getElementById('nhMemImportBtn').addEventListener('click', () => document.getElementById('nhMemImportFile').click());
+    document.getElementById('nhMemImportFile').addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text());
+        if (Array.isArray(parsed.memories)) {
+          state.memories = parsed.memories.slice(0, 100);
+          saveMemories();
+        }
+        if (parsed.policy) {
+          state.policy = parsed.policy;
+          localStorage.setItem(KEYS.POLICY, state.policy);
+        }
+        renderHub();
+      } catch (err) { alert('File backup tidak valid.'); }
+    });
+  }
+
+  function renderSecurityTab(body) {
+    body.innerHTML = `
+      <div class="nh-card">
+        <div class="nh-card-head">
+          <span>Emergency Stop &amp; Kontrol Izin</span>
+          <span class="nh-tag ${state.companionHalted ? 'risk-high' : 'risk-low'}">${state.companionHalted ? 'DIHENTIKAN' : 'NORMAL'}</span>
+        </div>
+        <div class="nh-row">
+          <button type="button" class="nh-btn danger" id="nhSecStop">Aktifkan Emergency Stop</button>
+          ${state.companionHalted ? `<button type="button" class="nh-btn ok" id="nhSecResume">Aktifkan Kembali</button>` : ''}
+        </div>
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head"><span>Tugas Terjadwal Lokal</span><span class="nh-tag">${state.schedules.length}</span></div>
+        ${state.companionConnected ? `
+          <div class="nh-row">
+            <input class="nh-input" id="nhSchName" placeholder="Nama jadwal (mis. Cek Kesehatan PC)" style="flex:1;" />
+            <input class="nh-input" id="nhSchMin" type="number" min="1" max="1440" value="60" style="width:82px;" title="Interval menit" />
+            <button type="button" class="nh-btn primary" id="nhSchAdd">+ Jadwal</button>
+          </div>
+          <div class="nh-list">
+            ${state.schedules.map(s => `
+              <div class="nh-item">
+                <div><strong>${esc(s.name)}</strong><div class="nh-muted">Tiap ${s.intervalMinutes} menit · ${esc(s.action)}</div></div>
+                <button type="button" class="nh-btn danger" data-rm-sch="${esc(s.id)}">Hapus</button>
+              </div>
+            `).join('') || '<div class="nh-muted">Belum ada jadwal aktif.</div>'}
+          </div>
+        ` : '<div class="nh-muted">Hubungkan Desktop Companion untuk mengelola jadwal otomatis lokal.</div>'}
+      </div>
+      <div class="nh-card">
+        <div class="nh-card-head"><span>Audit Log &amp; Rollback</span><span class="nh-tag">${state.audit.length} entri</span></div>
+        <div class="nh-list">
+          ${state.audit.slice(0, 20).map(a => `
+            <div class="nh-item">
+              <div>
+                <strong>${esc(a.action)}${a.tool ? ' · ' + esc(a.tool) : ''}</strong>
+                <div class="nh-muted">${esc(a.detail)}</div>
+                <div class="nh-muted" style="font-size:10.5px;">${esc(a.ts)}</div>
+              </div>
+              ${a.rollbackId ? `<button type="button" class="nh-btn danger" data-rb-audit="${esc(a.rollbackId)}">↺ Rollback</button>` : `<span class="nh-tag">${esc(a.status)}</span>`}
+            </div>
+          `).join('') || '<div class="nh-muted">Belum ada catatan audit lokal.</div>'}
+        </div>
+      </div>
+    `;
+    document.getElementById('nhSecStop')?.addEventListener('click', handleEmergencyStop);
+    document.getElementById('nhSecResume')?.addEventListener('click', async () => {
+      try {
+        await apiCompanion('/api/resume', { method: 'POST' });
+        state.companionHalted = false;
+        updateHeaderBadge();
+        renderHub();
+      } catch (e) { alert(e.message); }
+    });
+    document.getElementById('nhSchAdd')?.addEventListener('click', async () => {
+      const name = document.getElementById('nhSchName').value.trim() || 'Cek Kesehatan PC';
+      const intervalMinutes = Number(document.getElementById('nhSchMin').value) || 60;
+      try {
+        const prev = await apiCompanion('/api/tools/preview', { method: 'POST', body: { tool: 'scheduler.add', args: { name, intervalMinutes, action: 'system.diagnostics' } } });
+        if (!confirm('Konfirmasi Jadwal:\n' + prev.data.preview)) return;
+        await apiCompanion('/api/tools/execute', { method: 'POST', body: { tool: 'scheduler.add', approved: true, approvalId: prev.data.approvalId } });
+        await refreshCompanion(true);
+        renderHub();
+      } catch (e) { alert(e.message); }
+    });
+    body.querySelectorAll('[data-rm-sch]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          const prev = await apiCompanion('/api/tools/preview', { method: 'POST', body: { tool: 'scheduler.remove', args: { id: btn.dataset.rmSch } } });
+          if (!confirm(prev.data.preview)) return;
+          await apiCompanion('/api/tools/execute', { method: 'POST', body: { tool: 'scheduler.remove', approved: true, approvalId: prev.data.approvalId } });
+          await refreshCompanion(true);
+          renderHub();
+        } catch (e) { alert(e.message); }
+      });
+    });
+    body.querySelectorAll('[data-rb-audit]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try {
+          const r = await apiCompanion('/api/rollback', { method: 'POST', body: { rollbackId: btn.dataset.rbAudit } });
+          alert('Rollback berhasil: ' + r.data.filePath);
+          await refreshCompanion(true);
+          renderHub();
+        } catch (e) { alert(e.message); }
+      });
+    });
+  }
+
+  function renderHub() {
+    const body = document.getElementById('nhBody');
+    const badge = document.getElementById('nhModeBadge');
+    if (!body) return;
+    if (badge) badge.textContent = state.policy;
+    document.querySelectorAll('#nhTabs .nova-hub-tab').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tab === state.tab);
+      if (btn.dataset.tab === 'memory') btn.textContent = `Memori (${state.memories.length})`;
+    });
+    if (state.tab === 'agent') renderAgentTab(body);
+    else if (state.tab === 'model') renderModelTab(body);
+    else if (state.tab === 'device') renderDeviceTab(body);
+    else if (state.tab === 'memory') renderMemoryTab(body);
+    else if (state.tab === 'security') renderSecurityTab(body);
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    injectEntryButtons();
+    refreshCompanion(true);
+  });
+})();

@@ -1,0 +1,114 @@
+'use strict';
+
+/**
+ * NOVA AI — Autonomous Agent & Dynamic Model Router Serverless API (/api/agent)
+ * Compatible with Vercel Serverless Functions (Node.js).
+ */
+
+const { routeModel, ROUTING_POLICIES } = require('../lib/router');
+const { createAgentPlan, executeCloudStep, verifyExecution, CLOUD_TOOLS, LOCAL_TOOLS, SENSITIVE_TOOLS } = require('../lib/agent');
+const { getApiKey } = require('../lib/gemini');
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+async function readJson(req) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
+    const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body);
+    return JSON.parse(raw);
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) throw Object.assign(new Error('Body melebihi batas 2 MB.'), { statusCode: 413 });
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) throw Object.assign(new Error('Permintaan kosong.'), { statusCode: 400 });
+  return JSON.parse(raw);
+}
+
+async function handleAgentRequest(body, env = process.env, fetchImpl = fetch) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: 'Struktur permintaan tidak valid.' };
+  }
+  const action = String(body.action || '').trim();
+  try {
+    switch (action) {
+      case 'route': {
+        const decision = routeModel(body, env);
+        return { ok: true, data: decision };
+      }
+      case 'plan': {
+        const plan = await createAgentPlan(body, env, fetchImpl);
+        return { ok: true, data: plan };
+      }
+      case 'executeCloudStep': {
+        const result = await executeCloudStep(body, env, fetchImpl);
+        return { ok: true, data: result };
+      }
+      case 'verify': {
+        const verified = await verifyExecution(body, env, fetchImpl);
+        return { ok: true, data: verified };
+      }
+      default:
+        return { ok: false, error: 'Action agent tidak dikenali: ' + action };
+    }
+  } catch (err) {
+    return { ok: false, error: String(err && err.message || err || 'Gagal memproses permintaan agent.') };
+  }
+}
+
+async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+  if (method === 'GET') {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({
+      ok: true,
+      name: 'NOVA AI Autonomous Agent API',
+      version: '2.0.0',
+      cloudConfigured: Boolean(getApiKey(process.env)),
+      routingPolicies: ROUTING_POLICIES,
+      tools: {
+        cloud: [...CLOUD_TOOLS],
+        local: [...LOCAL_TOOLS],
+        sensitive: [...SENSITIVE_TOOLS]
+      }
+    }));
+    return;
+  }
+  if (method !== 'POST') {
+    res.statusCode = 405;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: 'Metode HTTP tidak didukung.' }));
+    return;
+  }
+
+  let body;
+  try {
+    body = await readJson(req);
+  } catch (e) {
+    res.statusCode = e.statusCode || 400;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false, error: e.message || 'JSON tidak valid.' }));
+    return;
+  }
+
+  const result = await handleAgentRequest(body, process.env, fetch);
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(result));
+}
+
+handler.handleAgentRequest = handleAgentRequest;
+module.exports = handler;

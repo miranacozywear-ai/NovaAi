@@ -14,6 +14,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Nova AI">
   <script src="./config.js"></script>
+  <link rel="stylesheet" href="./agent-ui.css">
+  <script defer src="./agent-ui.js"></script>
   <script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){});});}</script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -6465,7 +6467,9 @@
   function clearStoreMemory(){safeSet(STORE_MEM_KEY,'[]');}
   function formatStoreMemory(){
     const list=loadStoreMemory();
-    return list.length?list.map((x,i)=>(i+1)+'. '+x).join('\n'):'';
+    const base=list.length?list.map((x,i)=>(i+1)+'. '+x).join('\n'):'';
+    const hub=String(window.NOVA_LONG_TERM_MEMORY||'').trim();
+    return [base,hub].filter(Boolean).join('\n').slice(0,800);
   }
   // Intercept quick memory chat commands ("ingat: ...", "cek memori", "hapus memori")
   if($('chatForm'))$('chatForm').addEventListener('submit',e=>{
@@ -6679,7 +6683,7 @@
     toast(synced?'Feedback tersimpan ke Google Sheets.':'Feedback tersimpan di perangkat.');
   };
 
-  // Optional Hands-Free Wake Word ("Halo Zandila") — default OFF for zero battery drain
+  // Optional Hands-Free Wake Word ("Hey NOVA" / "Halo NOVA") — default OFF for zero battery drain
   let wakeEnabled=false,wakeRec=null,wakeTimer=null;
   function stopWakeWord(){
     if(wakeTimer){clearTimeout(wakeTimer);wakeTimer=null;}
@@ -6695,10 +6699,10 @@
       if(!wakeEnabled||voiceCallActive)return;
       for(let i=ev.resultIndex;i<ev.results.length;i++){
         const tr=String(ev.results[i][0]?.transcript||'').toLowerCase();
-        if(/\b(?:halo|hai|hey|hei)\s+(?:zandila|sandila|zandilla)\b/i.test(tr)){
+        if(/\b(?:hey|hei|halo|hai|hi|ok|oke)\s+(?:nova|nopa|novaa)\b/i.test(tr)){
           stopWakeWord();
           playUiSound('liveStart');
-          toast('Wake word terdeteksi — membuka suara live…');
+          toast('Wake word "Hey NOVA" terdeteksi — membuka suara live…');
           openVoiceCall();
           return;
         }
@@ -6717,7 +6721,7 @@
     wakeEnabled=!wakeEnabled;
     $('voiceWakeBtn').setAttribute('aria-pressed',String(wakeEnabled));
     $('voiceWakeBtn').textContent=wakeEnabled?'Siaga: Aktif':'Siaga: Mati';
-    if(wakeEnabled){toast('Mode siaga aktif — ucapkan "Halo Zandila" (cocok di laptop).');if(!voiceCallActive)startWakeWord();}
+    if(wakeEnabled){toast('Mode siaga aktif — ucapkan "Hey NOVA" atau "Halo NOVA" (cocok di laptop).');if(!voiceCallActive)startWakeWord();}
     else{stopWakeWord();toast('Mode siaga dimatikan.');}
   };
   if($('question')&&window.matchMedia&&window.matchMedia('(max-width: 640px)').matches){

@@ -22,3 +22,8 @@ nova-ai-android/android/app/build/
 .DS_Store
 Thumbs.db
 *.log
+
+# NOVA Desktop Companion local state & secrets
+.nova-companion/
+*.secret
+audit.jsonl

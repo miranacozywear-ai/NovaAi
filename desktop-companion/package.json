@@ -1,0 +1,13 @@
+{
+  "name": "nova-desktop-companion",
+  "version": "1.0.0",
+  "description": "Localhost-only secure desktop bridge for NOVA AI (Ollama local AI, diagnostics, sandboxed files, safe app launcher, scheduler, audit log, rollback & emergency stop).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}

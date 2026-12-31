@@ -1,0 +1,247 @@
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { routeModel } = require('../web/lib/router');
+const { safeEvaluateMath, hardenStep, createAgentPlan } = require('../web/lib/agent');
+const agentApi = require('../web/api/agent');
+const zandilaApi = require('../web/api/zandila');
+const { createCompanionServer } = require('../desktop-companion/server');
+
+async function runTests() {
+  let passed = 0;
+  async function test(name, fn) {
+    try {
+      await fn();
+      passed++;
+      console.log('  [PASS]', name);
+    } catch (err) {
+      console.error('  [FAIL]', name, '->', err.message);
+      throw err;
+    }
+  }
+
+  console.log('\n=== 1. Dynamic Model Router Tests ===');
+  await test('Offline-local policy selects Ollama when available', () => {
+    const r = routeModel({ prompt: 'Halo', policy: 'offline-local', localAvailable: true, localModels: ['gemma3:4b'] }, {});
+    assert.strictEqual(r.provider, 'ollama');
+    assert.strictEqual(r.model, 'gemma3:4b');
+    assert.strictEqual(r.estimatedCostTier, 'free-local');
+  });
+
+  await test('Offline-local fails cleanly when Ollama is down', () => {
+    const r = routeModel({ prompt: 'Halo', policy: 'offline-local', localAvailable: false, localModels: [] }, { GEMINI_API_KEY: 'dummy' });
+    assert.strictEqual(r.provider, 'none');
+    assert.strictEqual(r.offlineReady, false);
+  });
+
+  await test('Private prompt auto-routes to local Ollama', () => {
+    const r = routeModel({ prompt: 'Analisis dokumen internal rahasia perusahaan', policy: 'auto', localAvailable: true, localModels: ['llama3.2'] }, { GEMINI_API_KEY: 'dummy' });
+    assert.strictEqual(r.provider, 'ollama');
+    assert.strictEqual(r.model, 'llama3.2');
+  });
+
+  await test('High-complexity prompt routes to deep Gemini reasoning model', () => {
+    const r = routeModel({ prompt: 'Buat audit arsitektur keamanan dan optimasi algoritma backend Node.js secara mendalam', policy: 'auto', localAvailable: false }, { GEMINI_API_KEY: 'dummy' });
+    assert.strictEqual(r.provider, 'gemini');
+    assert.strictEqual(r.complexity, 'high');
+    assert.strictEqual(r.thinking, 'high');
+    assert.ok(r.fallbackChain.length >= 2);
+  });
+
+  console.log('\n=== 2. Autonomous Agent & Safety Policy Tests ===');
+  await test('safeEvaluateMath computes valid expressions accurately', () => {
+    assert.strictEqual(safeEvaluateMath('(12 + 8) * 3 - 4^2'), 44);
+    assert.strictEqual(safeEvaluateMath('100 / 4 + 2.5'), 27.5);
+  });
+
+  await test('safeEvaluateMath blocks code injection attempts', () => {
+    assert.throws(() => safeEvaluateMath('process.exit(1)'), /tidak valid|tidak diizinkan/i);
+    assert.throws(() => safeEvaluateMath("require('fs').readFileSync('/etc/passwd')"), /tidak valid|tidak diizinkan/i);
+  });
+
+  await test('hardenStep forces requiresApproval=true on sensitive tools even if bypassed', () => {
+    const s = hardenStep({ tool: 'files.delete', requiresApproval: false, args: { path: 'a.txt' } }, 0, true);
+    assert.strictEqual(s.requiresApproval, true);
+    assert.strictEqual(s.riskLevel, 'high');
+  });
+
+  await test('Deterministic offline planner + cloud compute step + verifier', async () => {
+    const plan = await createAgentPlan({ goal: 'Cek performa CPU RAM dan Ollama', companionConnected: true }, {});
+    assert.ok(plan.planId.startsWith('PLAN-'));
+    assert.strictEqual(plan.steps[0].tool, 'system.diagnostics');
+
+    const mathRes = await agentApi.handleAgentRequest({
+      action: 'executeCloudStep',
+      step: { tool: 'compute.math', args: { expression: '25 * 4 + 10' } },
+      goal: 'Hitung 25*4+10'
+    }, {});
+    assert.strictEqual(mathRes.ok, true);
+    assert.strictEqual(mathRes.data.data.value, 110);
+
+    const ver = await agentApi.handleAgentRequest({
+      action: 'verify',
+      goal: 'Hitung 25*4+10',
+      steps: [{ tool: 'compute.math' }],
+      evidence: [{ tool: 'compute.math', ok: true, output: '25 * 4 + 10 = 110' }]
+    }, {});
+    assert.strictEqual(ver.ok, true);
+    assert.strictEqual(ver.data.verified, true);
+  });
+
+  console.log('\n=== 3. NOVA Desktop Companion Security & E2E Tests ===');
+  const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'nova-comp-test-'));
+  const { server, security, scheduler } = createCompanionServer({ stateDir: tmpState });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const token = security.getPairingToken();
+
+  try {
+    await test('GET /health returns 200 without leaking token', async () => {
+      const r = await fetch(baseUrl + '/health');
+      const j = await r.json();
+      assert.strictEqual(r.status, 200);
+      assert.strictEqual(j.ok, true);
+      assert.ok(!JSON.stringify(j).includes(token));
+    });
+
+    await test('Unauthorized request without X-Nova-Token is rejected (401)', async () => {
+      const r = await fetch(baseUrl + '/api/diagnostics');
+      assert.strictEqual(r.status, 401);
+    });
+
+    await test('Disallowed CORS origin is blocked (403)', async () => {
+      const r = await fetch(baseUrl + '/api/diagnostics', {
+        headers: { 'Origin': 'https://evil-attacker.example', 'X-Nova-Token': token }
+      });
+      assert.strictEqual(r.status, 403);
+    });
+
+    await test('Authorized GET /api/diagnostics returns real CPU/RAM metrics', async () => {
+      const r = await fetch(baseUrl + '/api/diagnostics', { headers: { 'X-Nova-Token': token } });
+      const j = await r.json();
+      assert.strictEqual(r.status, 200);
+      assert.strictEqual(j.ok, true);
+      assert.ok(j.data.totalMemMB > 0);
+      assert.ok(j.data.cpuCores >= 1);
+    });
+
+    await test('Path traversal outside allowlisted directory is BLOCKED', async () => {
+      const r = await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.read', args: { path: '../../Windows/System32/drivers/etc/hosts' } })
+      });
+      const j = await r.json();
+      assert.strictEqual(j.ok, false);
+      assert.match(j.error, /ditolak|di luar|diblokir/i);
+    });
+
+    await test('Unapproved sensitive files.write is BLOCKED (403)', async () => {
+      const r = await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.write', args: { path: 'unapproved.txt', content: 'nope' } })
+      });
+      assert.strictEqual(r.status, 403);
+    });
+
+    await test('Full Preview -> Approval -> Execute -> Read -> Rollback cycle', async () => {
+      const prevRes = await fetch(baseUrl + '/api/tools/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.write', args: { path: 'nova-test-note.txt', content: 'Halo NOVA Agent!' } })
+      });
+      const prev = await prevRes.json();
+      assert.strictEqual(prev.ok, true);
+      assert.ok(prev.data.approvalId);
+
+      const execRes = await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.write', approved: true, approvalId: prev.data.approvalId })
+      });
+      const exec = await execRes.json();
+      assert.strictEqual(exec.ok, true);
+      assert.ok(exec.data.rollbackId);
+
+      const readRes = await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'files.read', args: { path: 'nova-test-note.txt' } })
+      });
+      const read = await readRes.json();
+      assert.strictEqual(read.data.output, 'Halo NOVA Agent!');
+
+      const rbRes = await fetch(baseUrl + '/api/rollback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ rollbackId: exec.data.rollbackId })
+      });
+      const rb = await rbRes.json();
+      assert.strictEqual(rb.ok, true);
+      assert.strictEqual(fs.existsSync(rb.data.filePath), false);
+    });
+
+    await test('Emergency Stop blocks execution until explicitly resumed', async () => {
+      await fetch(baseUrl + '/api/emergency-stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ reason: 'Uji Emergency Stop' })
+      });
+      const blocked = await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'system.diagnostics' })
+      });
+      const bj = await blocked.json();
+      assert.strictEqual(bj.ok, false);
+      assert.match(bj.error, /Emergency Stop/i);
+
+      await fetch(baseUrl + '/api/resume', { method: 'POST', headers: { 'X-Nova-Token': token } });
+      const resumed = await fetch(baseUrl + '/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Nova-Token': token },
+        body: JSON.stringify({ tool: 'system.diagnostics' })
+      });
+      assert.strictEqual((await resumed.json()).ok, true);
+    });
+
+    await test('Audit log records events and never leaks pairing token', async () => {
+      const r = await fetch(baseUrl + '/api/audit', { headers: { 'X-Nova-Token': token } });
+      const j = await r.json();
+      assert.strictEqual(j.ok, true);
+      assert.ok(j.data.length >= 4);
+      assert.ok(!JSON.stringify(j.data).includes(token));
+    });
+  } finally {
+    scheduler.stopAll();
+    server.close();
+    fs.rmSync(tmpState, { recursive: true, force: true });
+  }
+
+  console.log('\n=== 4. Regression Tests (Existing NOVA AI Core) ===');
+  await test('pingWebZandila still works in standalone NOVA AI mode', async () => {
+    const r = await zandilaApi.handleRpc({ fn: 'pingWebZandila', args: [] }, {});
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.data.standaloneAI, true);
+    assert.strictEqual(r.data.engine, 'nova-ai');
+  });
+
+  await test('Creator profile question still returns Adam Putra Aryadi', async () => {
+    const r = await zandilaApi.handleRpc({ fn: 'tanyaZandila', args: [{ question: 'Siapa yang membuat Nova AI?' }] }, {});
+    assert.strictEqual(r.ok, true);
+    assert.match(r.data.summary, /Adam Putra Aryadi/);
+  });
+
+  console.log(`\nALL ${passed} TESTS PASSED!\n`);
+}
+
+runTests().catch(err => {
+  console.error('\nTEST SUITE FAILED:', err);
+  process.exit(1);
+});
