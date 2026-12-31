@@ -1010,6 +1010,217 @@
     else if (state.tab === 'security') renderSecurityTab(body);
   }
 
+  async function executeSingleBridgeStep(step, approved = false) {
+    if (state.aborted || state.companionHalted) {
+      return {
+        stepId: step.id,
+        title: step.title,
+        tool: step.tool,
+        agentRole: step.agentRole || 'executor',
+        ok: false,
+        error: 'Emergency Stop sedang aktif. Eksekusi dibatalkan.'
+      };
+    }
+    const t0 = Date.now();
+    try {
+      let res;
+      if (step.target === 'ollama-local' || step.tool === 'ollama.chat') {
+        const memContext = state.memories.slice(0, 6).map(m => '- ' + m.text).join('\n');
+        const oRes = await apiCompanion('/api/ollama/chat', {
+          method: 'POST',
+          body: {
+            model: state.diagnostics?.ollama?.models?.[0] || '',
+            system: 'Kamu adalah NOVA AI (mode Lokal Ollama). Jawab akurat dan ringkas dalam bahasa Indonesia.' + (memContext ? ('\nMemori pengguna:\n' + memContext) : ''),
+            prompt: step.args?.prompt || step.title
+          }
+        });
+        res = { ok: true, output: oRes.data.text, model: oRes.data.model, ms: oRes.data.ms };
+      } else {
+        if (!state.companionConnected) {
+          throw new Error('Desktop Companion belum terhubung.');
+        }
+        let approvalId = null;
+        if (step.requiresApproval) {
+          if (!approved) throw new Error('Langkah sensitif memerlukan persetujuan pengguna terlebih dahulu.');
+          const prev = await apiCompanion('/api/tools/preview', {
+            method: 'POST',
+            body: { tool: step.tool, args: step.args || {} }
+          });
+          approvalId = prev.data.approvalId;
+        }
+        const exec = await apiCompanion('/api/tools/execute', {
+          method: 'POST',
+          body: { tool: step.tool, args: step.args || {}, approved: Boolean(approved), approvalId }
+        });
+        res = exec.data;
+      }
+      return {
+        stepId: step.id,
+        title: step.title,
+        tool: step.tool,
+        agentRole: step.agentRole || 'executor',
+        ok: true,
+        output: res.output,
+        data: res.data || null,
+        rollbackId: res.rollbackId || null,
+        ms: res.ms || (Date.now() - t0)
+      };
+    } catch (err) {
+      return {
+        stepId: step.id,
+        title: step.title,
+        tool: step.tool,
+        agentRole: step.agentRole || 'executor',
+        ok: false,
+        error: String(err && err.message ? err.message : err),
+        ms: Date.now() - t0
+      };
+    }
+  }
+
+  function buildAgentBridge() {
+    return {
+      getStatus() {
+        return {
+          companionConnected: Boolean(state.companionConnected),
+          companionHalted: Boolean(state.companionHalted),
+          aborted: Boolean(state.aborted),
+          policy: state.policy,
+          lnaPermission: state.lnaPermission,
+          authStatus: state.authStatus,
+          diagnostics: state.diagnostics ? {
+            hostname: state.diagnostics.hostname,
+            cpuModel: state.diagnostics.cpuModel,
+            cpuCores: state.diagnostics.cpuCores,
+            freeMemMB: state.diagnostics.freeMemMB,
+            totalMemMB: state.diagnostics.totalMemMB,
+            usedMemPercent: state.diagnostics.usedMemPercent,
+            ollamaRunning: Boolean(state.diagnostics.ollama?.running),
+            ollamaModels: state.diagnostics.ollama?.models || []
+          } : null
+        };
+      },
+      openHubTab(tabName) {
+        if (tabName) state.tab = tabName;
+        toggleHub(true);
+      },
+      detectIntent(text) {
+        if (!window.NOVA_CHAT_INTENT || typeof window.NOVA_CHAT_INTENT.detectChatAgentIntent !== 'function') {
+          return { shouldUseAgent: false, reason: 'intent_module_missing', requiresCompanion: false, steps: [] };
+        }
+        return window.NOVA_CHAT_INTENT.detectChatAgentIntent(text, {
+          companionConnected: state.companionConnected,
+          routingPolicy: state.policy,
+          isOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+        });
+      },
+      async runMainChatTurn(text, opts = {}) {
+        const intent = this.detectIntent(text);
+        if (!intent.shouldUseAgent) {
+          return { handled: false, intent };
+        }
+        if (state.aborted || state.companionHalted) {
+          return {
+            handled: true,
+            ok: false,
+            blockedByEmergencyStop: true,
+            intent,
+            evidence: [],
+            pendingApprovalSteps: [],
+            summary: '⛔ **Emergency Stop sedang aktif.** Eksekusi agent dan tool perangkat diblokir demi keamanan. Nonaktifkan Emergency Stop di **Agent Hub → Keamanan & Audit** untuk melanjutkan.'
+          };
+        }
+        if (intent.requiresCompanion && !state.companionConnected && _companionTokenMemory) {
+          await refreshCompanion(true);
+        }
+        if (intent.requiresCompanion && !state.companionConnected) {
+          return {
+            handled: true,
+            ok: false,
+            companionMissing: true,
+            intent,
+            evidence: [],
+            pendingApprovalSteps: [],
+            summary: '⚠️ **Akses perangkat belum terhubung (Desktop Companion terputus).** Saya tidak akan menebak atau mengarang data perangkat. Hubungkan **NOVA Desktop Companion** (`127.0.0.1:47821`) lewat tab **Perangkat & PC**, lalu ulangi permintaan ini.'
+          };
+        }
+
+        const evidence = [];
+        const pendingApprovalSteps = [];
+        for (const step of intent.steps) {
+          if (step.requiresApproval) {
+            pendingApprovalSteps.push(step);
+            continue;
+          }
+          if (typeof opts.onProgress === 'function') {
+            try { opts.onProgress(step); } catch (e) {}
+          }
+          const res = await executeSingleBridgeStep(step, false);
+          evidence.push(res);
+        }
+
+        const formatter = window.NOVA_CHAT_INTENT?.formatExecutionSummary;
+        let summary = evidence.length && formatter
+          ? formatter(text, evidence)
+          : '';
+        if (pendingApprovalSteps.length) {
+          const approveIntro = pendingApprovalSteps.map(s => `- **${s.title}** (\`${s.tool}\` · risiko \`${s.riskLevel}\`): ${s.preview}`).join('\n');
+          summary = (summary ? summary + '\n\n' : '') + `🔐 **Menunggu Persetujuan Anda sebelum eksekusi:**\n${approveIntro}`;
+        }
+        if (!summary) {
+          summary = '⚠️ Eksekusi agent tidak menghasilkan bukti yang valid.';
+        }
+
+        refreshCompanion(true);
+        const allOk = evidence.every(e => e.ok);
+        return {
+          handled: true,
+          ok: allOk,
+          awaitingApproval: pendingApprovalSteps.length > 0,
+          intent,
+          evidence,
+          pendingApprovalSteps,
+          summary
+        };
+      },
+      async approveAndExecuteStep(step) {
+        const res = await executeSingleBridgeStep(step, true);
+        const formatter = window.NOVA_CHAT_INTENT?.formatStepOutput;
+        refreshCompanion(true);
+        return {
+          ...res,
+          formatted: formatter ? formatter(res) : (res.ok ? 'Berhasil dieksekusi.' : ('Gagal: ' + res.error))
+        };
+      },
+      async rollbackAction(rollbackId) {
+        const r = await apiCompanion('/api/rollback', { method: 'POST', body: { rollbackId } });
+        refreshCompanion(true);
+        return r.data;
+      },
+      async runVoiceTool(goal) {
+        const turn = await this.runMainChatTurn(goal);
+        if (!turn.handled) {
+          return { ok: false, error: 'Permintaan tidak cocok dengan tool perangkat/agent NOVA.' };
+        }
+        if (turn.companionMissing) {
+          return { ok: false, companionMissing: true, message: 'Desktop Companion belum terhubung. Minta pengguna menghubungkan Desktop Companion di tab Perangkat & PC.' };
+        }
+        if (turn.blockedByEmergencyStop) {
+          return { ok: false, blockedByEmergencyStop: true, message: 'Emergency Stop sedang aktif.' };
+        }
+        return {
+          ok: turn.ok,
+          awaitingApproval: turn.awaitingApproval,
+          evidence: turn.evidence,
+          pendingApprovalSteps: turn.pendingApprovalSteps.map(s => ({ title: s.title, tool: s.tool, preview: s.preview })),
+          summary: turn.summary
+        };
+      }
+    };
+  }
+
+  window.NOVA_AGENT_BRIDGE = buildAgentBridge();
+
   window.addEventListener('DOMContentLoaded', () => {
     injectEntryButtons();
     probeLocalNetworkPermission();

@@ -9,6 +9,7 @@
 const crypto = require('crypto');
 const { generateText, getApiKey } = require('./gemini');
 const { routeModel } = require('./router');
+const { detectChatAgentIntent } = require('../chat-intent');
 
 const SENSITIVE_TOOLS = new Set([
   'files.write',
@@ -225,88 +226,16 @@ function hardenStep(rawStep, idx, companionConnected) {
 function buildDeterministicPlan(goal, companionConnected) {
   const q = String(goal || '').trim();
   const lower = q.toLowerCase();
-  const steps = [];
+  const detected = detectChatAgentIntent(q, { companionConnected, routingPolicy: 'auto', isOnline: true });
+  const steps = detected.shouldUseAgent ? detected.steps.map(s => ({
+    title: s.title,
+    agentRole: s.agentRole,
+    tool: s.tool,
+    args: s.args,
+    preview: s.preview,
+    requiresApproval: s.requiresApproval
+  })) : [];
 
-  if (/\b(?:cpu|ram|memori|performa|diagnos|spec|spesifikasi|kesehatan\s+perangkat|ollama)\b/i.test(lower)) {
-    steps.push({
-      title: 'Diagnosis Performa Perangkat & Status Ollama',
-      agentRole: 'executor',
-      tool: 'system.diagnostics',
-      args: {},
-      preview: 'Membaca metrik CPU, RAM, OS, dan koneksi Ollama lokal secara read-only.'
-    });
-  }
-  if (/\b(?:wifi|wi-fi|jaringan|network|ping|packet\s*loss|gateway|interferensi|link\s*speed)\b/i.test(lower)) {
-    steps.push({
-      title: 'Diagnosis Jaringan & Wi-Fi (Read-Only)',
-      agentRole: 'executor',
-      tool: 'network.diagnostics',
-      args: {},
-      preview: 'Memeriksa Wi-Fi, DNS lookup, gateway, ping berulang, packet loss, speed median, dan interferensi tanpa mengubah router.'
-    });
-  }
-  const appMatch = lower.match(/\bbuka\s+(notepad|calculator|kalkulator|explorer|vscode|vs\s*code)\b/i);
-  if (appMatch) {
-    const rawApp = appMatch[1].replace(/\s+/g, '');
-    const appMap = { kalkulator: 'calculator', vscode: 'vscode' };
-    const app = appMap[rawApp] || rawApp;
-    steps.push({
-      title: `Buka Aplikasi ${app}`,
-      agentRole: 'executor',
-      tool: 'apps.open',
-      args: { app },
-      preview: `Membuka aplikasi allowlist "${app}" di perangkat lokal (memerlukan persetujuan).`
-    });
-  }
-  if (/\b(?:jendela\s+aktif|window|inspect\s+screen|layar\s+aktif)\b/i.test(lower)) {
-    steps.push({
-      title: 'Inspeksi Jendela Aktif (NOVA Pilot Read-Only)',
-      agentRole: 'executor',
-      tool: 'pilot.inspectScreen',
-      args: {},
-      preview: 'Membaca daftar judul & PID jendela aplikasi aktif secara read-only.'
-    });
-  }
-  if (/\b(?:daftar\s+file|list\s+file|lihat\s+folder|isi\s+folder|cek\s+file)\b/i.test(lower)) {
-    steps.push({
-      title: 'Inspeksi Direktori yang Diizinkan',
-      agentRole: 'executor',
-      tool: 'files.list',
-      args: { path: '' },
-      preview: 'Menampilkan daftar file di direktori allowlist Desktop Companion (read-only).'
-    });
-  }
-  if (/\b(?:jadwalkan|buat\s+jadwal|tambah\s+jadwal)\b/i.test(lower)) {
-    const minMatch = lower.match(/(\d{1,4})\s*menit/);
-    const intervalMinutes = minMatch ? Math.max(1, Math.min(10080, Number(minMatch[1]))) : 60;
-    const action = /\b(?:jaringan|wifi|network)\b/i.test(lower) ? 'network.diagnostics' : 'system.diagnostics';
-    steps.push({
-      title: 'Tambah Tugas Terjadwal Lokal',
-      agentRole: 'executor',
-      tool: 'scheduler.add',
-      args: { name: q.slice(0, 60), intervalMinutes, action },
-      preview: `Menjadwalkan "${action}" setiap ${intervalMinutes} menit (memerlukan persetujuan).`
-    });
-  } else if (/\b(?:lihat\s+jadwal|daftar\s+jadwal|cek\s+jadwal)\b/i.test(lower)) {
-    steps.push({
-      title: 'Daftar Tugas Terjadwal Lokal',
-      agentRole: 'executor',
-      tool: 'scheduler.list',
-      args: {},
-      preview: 'Membaca daftar jadwal otomatis lokal (read-only).'
-    });
-  }
-  if (/\b(?:buat\s+laporan|simpan\s+laporan|tulis\s+laporan|laporan\s+pekerjaan)\b/i.test(lower)) {
-    const dateTag = new Date().toISOString().slice(0, 10);
-    const filename = `laporan-pekerjaan-${dateTag}.md`;
-    steps.push({
-      title: 'Susun & Simpan Laporan Pekerjaan',
-      agentRole: 'executor',
-      tool: 'files.write',
-      args: { path: filename, content: `# Laporan Pekerjaan (${dateTag})\n\nTujuan: ${q}\nDibuat oleh NOVA AI Personal Agent.\n` },
-      preview: `Membuat laporan "${filename}" di NovaWorkspace (memerlukan persetujuan + backup rollback).`
-    });
-  }
   if (/\b(?:cari|berita|terbaru|riset|research|web|google|harga|cuaca|kurs)\b/i.test(lower)) {
     steps.push({
       title: 'Riset Informasi Web Real-Time',
