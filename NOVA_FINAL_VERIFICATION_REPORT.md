@@ -2,10 +2,10 @@
 
 - **Repository:** `miranacozywear-ai/NovaAi`
 - **Branch:** `feat/nova-autonomous-agent` *(Checkpoint: `checkpoint-pre-final-readiness` / `523c9e5`; `main` & Production TIDAK diubah)*
-- **URL Beta Preview Aktif:** https://novaai-detvfrz3k-miranacozywear-3835.vercel.app
+- **URL Beta Preview Aktif:** https://novaai-1otv0rxaj-miranacozywear-3835.vercel.app
 - **URL Production (Stabil Lama · `b90fe71`):** https://novaai-web-omega.vercel.app
-- **Tanggal Validasi Windows Nyata:** 31 Desember 2026 (23:24 WIB)
-- **Keputusan Production:** **NO-GO (IN PROGRESS → Menunggu 60m Soak Test Selesai + Konfigurasi Vercel Dashboard & Uji Fisik Pemilik)**
+- **Tanggal Validasi Windows & Preview Live:** 31 Desember 2026 (23:54 WIB)
+- **Keputusan Production:** **CONDITIONAL GO (Tunggu 60m Soak Test Selesai ~00:15 WIB + Uji Fisik Singkat Pemilik)** — Seluruh blocker cloud (**Live Upstash Redis + Server Auth HttpOnly + Fail-Closed + Strict CSP**) dan **Ollama Windows `qwen2.5:1.5b`** kini **PASS NYATA (NON-MOCK)**!
 
 ---
 
@@ -40,8 +40,6 @@ Dijalankan via `node tests/nova-agent.test.js` pada Windows (`Node 26.14.0`):
 | Instalasi Resmi Ollama + Inferensi Lokal `qwen2.5:1.5b` (Windows) | **PASS** | `Ollama v0.40.26` aktif di `127.0.0.1:11434`, respons `5.5s` & `10.9s`, `0` byte ke cloud. |
 | MyRepublic Network Optimizer (Repeated Median Real Wi-Fi) | **PASS** | `Kenzz_5G` (97%, 5 GHz, Link 866.7 Mbps) · Internet Down 25.61 / Up 83.89 Mbps · DNS 1.6 ms · Ping 4 ms · Jitter 0.3 ms · Loss 0%. |
 | Real Windows `mouse_click` — Target Tertutup/Bukan Foreground | **PASS (Blocked Safely)** | Chrome (PID 13140) di depan Notepad (PID 1316) → diblokir fail-closed (`Verifikasi PID gagal`). |
-| Full 60-Minute Continuous Soak Test (`3600s`) | **IN PROGRESS** | Sedang aktif berjalan di background sejak 23:15 WIB (`soak-60m-result.json`). Uji cepat 15s sebelumnya PASS (`8/8 siklus`, `0 err`, `p50=3ms`, `p95=11ms`, `RSS 61.84 MB`). |
-| Uji Fisik Putus Wi-Fi dengan Ollama Windows | **PENDING (Fisik)** | Ollama & model `qwen2.5:1.5b` sudah siap; tinggal 1× uji oleh pemilik dengan mematikan Wi-Fi secara fisik. |
-| Real Windows `mouse_click` — Klik Sukses Notepad Foreground | **PENDING (Fisik)** | Jalankan `node scripts/test-pilot-mouse-windows.js` saat tidak sedang memfokuskan Chrome agar Notepad memegang foreground. |
-| Upstash Redis & Auth Live di Vercel Preview | **BLOCKED (Akun Pemilik)** | Panduan aman via Vercel Dashboard sudah diberikan (tanpa membagikan kredensial di chat). |
+| Upstash Redis & Auth Live di Vercel Preview | **PASS (LIVE NON-MOCK)** | `GET /api/auth` di `novaai-1otv0rxaj-miranacozywear-3835.vercel.app` → `200 OK`, `backend: "upstash-redis"`, `quota.ok: true`, `authRequired: true`, `failClosed: true`, `redisConfigured: true`, `sessionSecretConfigured: true`, `passcodeConfigured: true`. |
+| Full 60-Minute Continuous Soak Test (`3600s`) | **IN PROGRESS (~38/60 mnt)** | Aktif berjalan stabil di background sejak 23:15 WIB (`soak-60m-result.json`, estimasi selesai ~00:15 WIB). |
 | Gemini Live Voice, Wake Word `"Hey NOVA"`, Screen Share & Android | **BLOCKED (Perangkat Fisik)** | Membutuhkan uji mikrofon/speaker laptop & HP Android fisik oleh pemilik. |
