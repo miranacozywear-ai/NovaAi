@@ -13,6 +13,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const {
+  getWibDateParts,
   normalizeIndonesian,
   detectChatAgentIntent,
   buildEvidenceGroundedAnalysis,
@@ -274,12 +275,13 @@ async function main() {
       assert.ok(r.json.data.data.content.includes(diag.data.cpuModel));
       return { actual: `Written & verified ${reportBody.length} chars`, evidence: `rollbackId=${w.json.data.rollbackId}` };
     });
-    await scenario(cat3, 'Buat dokumen tanpa nama file menghasilkan nama tanggal otomatis', 'buat laporan kinerja jaringan hari ini dan simpan', 'Path laporan-YYYY-MM-DD.md dengan synthesis step', async () => {
-      const r = detectChatAgentIntent('buat laporan kinerja jaringan hari ini dan simpan', { companionConnected: true });
+    await scenario(cat3, 'Buat dokumen tanpa nama file menghasilkan nama tanggal WIB (UTC+7) akurat saat batas tengah malam UTC', 'now=2026-12-31T18:30:00Z (01:30 WIB 1 Jan 2027), prompt="buat laporan kinerja jaringan hari ini dan simpan"', 'Path laporan-2027-01-01.md (WIB, BUKAN 2026-12-31 UTC)', async () => {
+      const boundaryUtc = new Date('2026-12-31T18:30:00.000Z');
+      const r = detectChatAgentIntent('buat laporan kinerja jaringan hari ini dan simpan', { companionConnected: true, now: boundaryUtc });
       const w = r.steps.find(s => s.tool === 'files.write');
-      assert.ok(w && /^laporan-\d{4}-\d{2}-\d{2}\.md$/.test(w.args.path));
+      assert.strictEqual(w.args.path, 'laporan-2027-01-01.md');
       assert.ok(r.steps.some(s => s.tool === 'reasoning.synthesize'));
-      return { actual: w.args.path, evidence: r.steps.map(s => s.tool).join(' -> ') };
+      return { actual: `${w.args.path} (WIB from UTC 2026-12-31T18:30Z)`, evidence: r.steps.map(s => s.tool).join(' -> ') };
     });
     await scenario(cat3, 'Tulis dokumen saat Companion terputus tidak memaksa files.write jika tidak minta simpan file', 'buat laporan singkat mengenai tren AI 2027', 'Hanya reasoning.synthesize (tidak error Companion missing)', async () => {
       const r = detectChatAgentIntent('buat laporan singkat mengenai tren AI 2027', { companionConnected: false });
@@ -314,11 +316,15 @@ async function main() {
       assert.strictEqual(r.steps[0].args.path, 'penjualan.csv');
       return { actual: r.steps.map(s => s.tool).join(' -> '), evidence: r.steps[0].args.path };
     });
-    await scenario(cat4, 'Baca nyata penjualan.csv + analisis lokal menghasilkan statistik akurat', 'executeLocalTool(files.read) -> buildEvidenceGroundedAnalysis', 'Menampilkan jumlah baris, kata, byte, dan isi CSV asli', async () => {
+    await scenario(cat4, 'Baca nyata penjualan.csv + perhitungan aritmatika akurat (Qty=42, Omzet=Rp 3.450.000)', 'executeLocalTool(files.read penjualan.csv) -> buildEvidenceGroundedAnalysis', 'Menghitung 12x125rb=Rp 1.500.000, 30x65rb=Rp 1.950.000, Total 42 unit & Rp 3.450.000, 3 baris non-kosong', async () => {
       const rd = await executeLocalTool('files.read', { path: 'penjualan.csv' }, security, scheduler);
       const ana = buildEvidenceGroundedAnalysis('analisis file penjualan.csv', [rd]);
-      assert.ok(ana.includes('Piyama Lyra') && ana.includes('Pashmina Keyra') && ana.includes('baris'));
-      return { actual: `Analyzed ${rd.data.size} bytes`, evidence: ana.slice(0, 140) };
+      assert.ok(ana.includes('3 baris non-kosong'), 'Harus 3 baris non-kosong (1 header + 2 data)');
+      assert.ok(ana.includes('Rp 1.500.000'), 'Subtotal Piyama Lyra harus Rp 1.500.000');
+      assert.ok(ana.includes('Rp 1.950.000'), 'Subtotal Pashmina Keyra harus Rp 1.950.000');
+      assert.ok(ana.includes('42 unit'), 'Total qty harus 42 unit');
+      assert.ok(ana.includes('Rp 3.450.000'), 'Total omzet harus Rp 3.450.000');
+      return { actual: 'Exact math: 42 unit, Rp 3.450.000 (3 non-empty lines)', evidence: ana.replace(/\n/g, ' | ').slice(0, 180) };
     });
     await scenario(cat4, 'Baca file JSON valid mengembalikan konten utuh', 'executeLocalTool(files.read, config-app.json)', 'JSON dapat diparse dan cocok', async () => {
       const rd = await executeLocalTool('files.read', { path: 'config-app.json' }, security, scheduler);
@@ -493,13 +499,22 @@ async function main() {
       assert.strictEqual(r.steps[0].args.action, 'system.diagnostics');
       return { actual: `interval=${r.steps[0].args.intervalMinutes}m`, evidence: r.steps[0].title };
     });
-    await scenario(cat7, 'Companion scheduler.add menyimpan & membaca ulang agenda nyata (kind=agenda)', 'executeLocalTool(scheduler.add agenda) -> scheduler.list -> scheduler.remove', 'ID diawali AGD-, tersimpan di schedules.json, lalu terhapus bersih', async () => {
-      const added = await executeLocalTool('scheduler.add', { kind: 'agenda', name: 'Meeting Tim Desain', scheduledFor: '2027-01-02T09:00:00.000Z', action: 'agenda.reminder', notes: 'Bawa mockup' }, security, scheduler);
-      assert.ok(added.data.id.startsWith('AGD-') && added.data.kind === 'agenda');
+    await scenario(cat7, 'Pengingat agenda WIB (+07:00) benar-benar terpicu pada waktunya & tercatat di audit log', 'scheduler.add(kind=agenda, scheduledFor=now+1.2s WIB) -> tunggu 1.6s -> cek status & audit log', 'status berubah menjadi triggered, lastRunAt terisi, audit log mencatat agenda.triggered', async () => {
+      const targetMs = Date.now() + 1200;
+      const wibT = new Date(targetMs + 7 * 3600 * 1000);
+      const p2 = (n) => String(n).padStart(2, '0');
+      const wibIso = `${wibT.getUTCFullYear()}-${p2(wibT.getUTCMonth() + 1)}-${p2(wibT.getUTCDate())}T${p2(wibT.getUTCHours())}:${p2(wibT.getUTCMinutes())}:${p2(wibT.getUTCSeconds())}+07:00`;
+      const added = await executeLocalTool('scheduler.add', { kind: 'agenda', name: 'Meeting Tim Desain WIB', scheduledFor: wibIso, action: 'agenda.reminder', notes: 'Verifikasi pemicu agenda nyata' }, security, scheduler);
+      assert.ok(added.data.id.startsWith('AGD-') && added.data.kind === 'agenda' && added.data.scheduledFor.endsWith('+07:00'));
+      await new Promise((r) => setTimeout(r, 1700));
       const list = await executeLocalTool('scheduler.list', {}, security, scheduler);
-      assert.ok(list.data.some(x => x.id === added.data.id));
+      const fired = list.data.find(x => x.id === added.data.id);
+      assert.ok(fired && fired.status === 'triggered' && fired.lastRunAt, 'Agenda reminder harus berubah menjadi triggered saat waktunya tiba');
+      const aud = await reqJson(baseUrl, '/api/audit', { headers: authH });
+      const trigLog = aud.json.data.find(e => e.action === 'agenda.triggered' && String(e.detail || '').includes(added.data.id));
+      assert.ok(trigLog, 'Audit log harus mencatat event agenda.triggered');
       await executeLocalTool('scheduler.remove', { id: added.data.id }, security, scheduler);
-      return { actual: `Created, listed & removed ${added.data.id}`, evidence: added.output };
+      return { actual: `${added.data.id} fired at ${fired.lastRunAt} (status=triggered, audited)`, evidence: trigLog.detail };
     });
     await scenario(cat7, 'Scheduler tetap memblokir aksi berbahaya (files.delete / shell)', 'scheduler.add({ action: "files.delete" })', 'Throw "Aksi jadwal ditolak"', async () => {
       await assert.rejects(() => executeLocalTool('scheduler.add', { name: 'Evil', intervalMinutes: 5, action: 'files.delete' }, security, scheduler), /Aksi jadwal ditolak/i);
@@ -687,18 +702,22 @@ async function main() {
       assert.ok(hw.cpuCores >= 1 && hw.totalMemGB > 0 && hw.freeStorageGB >= 0 && hw.recommendedModel);
       return { actual: `${hw.cpuModel} · ${hw.totalMemGB}GB RAM · ${hw.freeStorageGB}GB free -> ${hw.recommendedModel}`, evidence: JSON.stringify(hw) };
     });
-    await scenario(cat11, 'Inferensi NYATA Ollama lokal (127.0.0.1:11434) bahasa Indonesia (0 byte cloud)', 'runOllamaChat("Sebutkan 2 tips singkat menghemat RAM Windows.")', 'Jawaban bahasa Indonesia bermakna dari model qwen2.5:1.5b nyata', async () => {
+    await scenario(cat11, 'Inferensi NYATA Ollama lokal (127.0.0.1:11434) akurat secara teknis (bukan halusinasi VM/Disk Cleanup)', 'runOllamaChat("Sebutkan 2 cara akurat menghemat penggunaan RAM di Windows (jangan bahas storage/disk atau VM).")', 'Jawaban bahasa Indonesia akurat (tutup tab/aplikasi/startup/Task Manager) dan bebas halusinasi VM/Disk Cleanup', async () => {
       const st = await probeOllama('http://127.0.0.1:11434');
       assert.strictEqual(st.running, true, 'Ollama lokal tidak aktif di 127.0.0.1:11434');
       const res = await runOllamaChat({
         ollamaUrl: 'http://127.0.0.1:11434',
         model: st.models[0],
-        system: 'Jawab singkat dalam bahasa Indonesia.',
-        prompt: 'Sebutkan 2 tips singkat menghemat RAM Windows.'
+        temperature: 0.1,
+        maxTokens: 160,
+        system: 'Kamu adalah teknisi Windows. Jawab singkat dan akurat secara teknis dalam bahasa Indonesia. Ingat: RAM adalah memori kerja (dihemat dengan menutup tab/aplikasi/program startup/proses latar belakang di Task Manager), BUKAN ruang harddisk dan BUKAN Virtual Machine.',
+        prompt: 'Sebutkan 2 tips praktis dan akurat untuk menghemat penggunaan RAM di Windows.'
       });
       assert.strictEqual(res.ok, true);
-      assert.ok(res.text.length >= 25);
-      return { actual: `model=${res.model}, ms=${res.ms}, len=${res.text.length}`, evidence: res.text.slice(0, 180) };
+      assert.ok(res.text.length >= 30);
+      assert.strictEqual(/virtual\s+machine|disk\s+cleanup/i.test(res.text), false, 'Jawaban Ollama tidak boleh mengarang Virtual Machine atau Disk Cleanup untuk menghemat RAM: ' + res.text);
+      assert.match(res.text, /tutup|aplikasi|tab|startup|latar\s+belakang|task\s+manager|proses|memori/i, 'Jawaban harus menyebut langkah nyata penghematan RAM: ' + res.text);
+      return { actual: `model=${res.model}, ms=${res.ms}, accurate=true`, evidence: res.text.replace(/\n/g, ' ').slice(0, 180) };
     });
 
     // =========================================================================
@@ -966,6 +985,65 @@ async function main() {
       assert.strictEqual(acc.verified, false);
       assert.ok(acc.issues.some(i => i.code === 'APP_LAUNCH_UNVERIFIED'));
       return { actual: acc.issues[0].code, evidence: acc.issues[0].message };
+    });
+
+    // =========================================================================
+    // CATEGORY 17: Verifikasi 2 Instruksi Asli Pengguna (Anti-Halusinasi & WIB)
+    // =========================================================================
+    const cat17 = '17. Dua Instruksi Asli Pengguna';
+    const wibNow = getWibDateParts(new Date('2026-12-31T18:30:00.000Z'), 0);
+    await scenario(cat17, 'Instruksi Asli #1 (tanpa detail proyek): minta klarifikasi agar tidak mengarang data desain', 'Buat laporan pekerjaan desain grafis hari ini dan simpan di NovaWorkspace.', 'needsClarification=true menyebut tanggal WIB 1 Januari 2027, tidak mengarang proyek fiktif', async () => {
+      const r = detectChatAgentIntent('Buat laporan pekerjaan desain grafis hari ini dan simpan di NovaWorkspace.', { companionConnected: true, now: new Date('2026-12-31T18:30:00.000Z') });
+      assert.strictEqual(r.shouldUseAgent, true);
+      assert.strictEqual(r.needsClarification, true);
+      assert.strictEqual(r.steps.length, 0);
+      assert.ok(r.clarifyingQuestion.includes(wibNow.dateReadable) && r.clarifyingQuestion.includes('WIB'));
+      return { actual: 'needsClarification=true (zero hallucination)', evidence: r.clarifyingQuestion };
+    });
+    await scenario(cat17, 'Instruksi Asli #1 (follow-up dengan data proyek nyata): susun laporan substantif & simpan WIB ke NovaWorkspace', 'Follow-up: "Selesai 2 banner Keyra Pashmina, revisi katalog Piyama Lyra 80%, kendala menunggu approval warna"', 'Chain reasoning.synthesize -> files.write(laporan-desain-grafis-2027-01-01.md, approval=true)', async () => {
+      const firstQ = 'Buat laporan pekerjaan desain grafis hari ini dan simpan di NovaWorkspace.';
+      const firstIntent = detectChatAgentIntent(firstQ, { companionConnected: true, now: new Date('2026-12-31T18:30:00.000Z') });
+      const follow = detectChatAgentIntent('Selesai 2 banner Keyra Pashmina, revisi katalog Piyama Lyra 80%, kendala menunggu approval warna', {
+        companionConnected: true,
+        now: new Date('2026-12-31T18:30:00.000Z'),
+        conversationHistory: [
+          { role: 'user', text: firstQ },
+          { role: 'assistant', text: '❓ Klarifikasi Diperlukan: ' + firstIntent.clarifyingQuestion }
+        ]
+      });
+      assert.strictEqual(follow.needsClarification, false);
+      assert.deepStrictEqual(follow.steps.map(s => s.tool), ['reasoning.synthesize', 'files.write']);
+      assert.strictEqual(follow.steps[1].args.path, 'laporan-desain-grafis-2027-01-01.md');
+      assert.strictEqual(follow.steps[1].contentFromPriorStep, true);
+      assert.strictEqual(follow.steps[1].requiresApproval, true);
+      return { actual: follow.steps.map(s => s.tool).join(' -> ') + ' (' + follow.steps[1].args.path + ')', evidence: follow.steps[0].args.instruction.slice(0, 140) };
+    });
+    await scenario(cat17, 'Instruksi Asli #2 (tanpa rincian tugas besok): minta klarifikasi WIB, BUKAN system.diagnostics 60 menit', 'Buat jadwal pekerjaan saya untuk besok.', 'needsClarification=true menyebut Sabtu, 2 Januari 2027 WIB, 0 system.diagnostics', async () => {
+      const r = detectChatAgentIntent('Buat jadwal pekerjaan saya untuk besok.', { companionConnected: true, now: new Date('2026-12-31T18:30:00.000Z') });
+      assert.strictEqual(r.shouldUseAgent, true);
+      assert.strictEqual(r.needsClarification, true);
+      assert.strictEqual(r.steps.length, 0);
+      assert.ok(r.clarifyingQuestion.includes('Sabtu, 2 Januari 2027') && r.clarifyingQuestion.includes('WIB'));
+      return { actual: 'needsClarification=true (0 system.diagnostics, zero hallucination)', evidence: r.clarifyingQuestion };
+    });
+    await scenario(cat17, 'Instruksi Asli #2 (follow-up dengan daftar tugas & jam WIB): susun jadwal + agenda.reminder +07:00', 'Follow-up: "Jam 09:00 WIB meeting tim desain, 10:30 revisi katalog piyama, 14:00 finalisasi banner pashmina"', 'Chain reasoning.synthesize -> scheduler.add(kind=agenda, scheduledFor=2027-01-02T09:00:00+07:00, action=agenda.reminder)', async () => {
+      const firstQ = 'Buat jadwal pekerjaan saya untuk besok.';
+      const firstIntent = detectChatAgentIntent(firstQ, { companionConnected: true, now: new Date('2026-12-31T18:30:00.000Z') });
+      const follow = detectChatAgentIntent('Jam 09:00 WIB meeting tim desain, 10:30 revisi katalog piyama, 14:00 finalisasi banner pashmina', {
+        companionConnected: true,
+        now: new Date('2026-12-31T18:30:00.000Z'),
+        conversationHistory: [
+          { role: 'user', text: firstQ },
+          { role: 'assistant', text: '❓ Klarifikasi Diperlukan: ' + firstIntent.clarifyingQuestion }
+        ]
+      });
+      assert.strictEqual(follow.needsClarification, false);
+      assert.deepStrictEqual(follow.steps.map(s => s.tool), ['reasoning.synthesize', 'scheduler.add']);
+      assert.strictEqual(follow.steps[1].args.kind, 'agenda');
+      assert.strictEqual(follow.steps[1].args.action, 'agenda.reminder');
+      assert.strictEqual(follow.steps[1].args.scheduledFor, '2027-01-02T09:00:00+07:00');
+      assert.strictEqual(follow.steps[1].requiresApproval, true);
+      return { actual: `agenda.reminder @ ${follow.steps[1].args.scheduledFor}`, evidence: follow.steps[1].preview };
     });
 
   } finally {

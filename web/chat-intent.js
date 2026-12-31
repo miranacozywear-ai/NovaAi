@@ -2,9 +2,9 @@
 'use strict';
 
 /**
- * NOVA AI — Shared Understanding, Intent Normalization, Substantive Evidence Analysis & Acceptance Verifier
- * Implements Understand -> Context -> Plan -> Observe -> Verify -> Correct semantics
- * shared between Browser (web/agent-ui.js, web/app.js) and Node (web/lib/agent.js, tests).
+ * NOVA AI — Shared Understanding, WIB Timezone (Asia/Jakarta, UTC+7),
+ * Deterministic CSV Arithmetic, Anti-Hallucination Clarification Gate & Acceptance Verifier.
+ * Shared between Browser (web/agent-ui.js, web/app.js) and Node (web/lib/agent.js, tests).
  */
 (function (root, factory) {
   const api = factory();
@@ -27,6 +27,47 @@
   ]);
 
   const STUB_CONTENT_RE = /Tujuan:\s*[\s\S]*Dibuat oleh NOVA AI Personal Agent\.?\s*$/i;
+  const WIB_OFFSET_MS = 7 * 3600 * 1000;
+  const ID_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const ID_MONTHS = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+
+  /**
+   * Compute exact WIB (Asia/Jakarta, UTC+7) calendar date/time regardless of server UTC timezone.
+   */
+  function getWibDateParts(dateInput = new Date(), addDays = 0) {
+    const baseMs = (dateInput instanceof Date ? dateInput.getTime() : Date.now()) + (addDays * 24 * 3600 * 1000);
+    const wib = new Date(baseMs + WIB_OFFSET_MS);
+    const year = wib.getUTCFullYear();
+    const month = wib.getUTCMonth() + 1;
+    const day = wib.getUTCDate();
+    const hour = wib.getUTCHours();
+    const minute = wib.getUTCMinutes();
+    const pad = (n) => String(n).padStart(2, '0');
+    const ymd = `${year}-${pad(month)}-${pad(day)}`;
+    const dayName = ID_DAYS[wib.getUTCDay()];
+    const monthName = ID_MONTHS[month - 1];
+    return {
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      ymd,
+      dayName,
+      dateReadable: `${dayName}, ${day} ${monthName} ${year}`,
+      timeReadable: `${pad(hour)}:${pad(minute)} WIB`
+    };
+  }
+
+  function formatWibIso(year, month, day, hour = 9, minute = 0) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:00+07:00`;
+  }
+
+  function formatRupiah(n) {
+    const rounded = Math.round(Number(n) || 0);
+    return 'Rp ' + rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  }
 
   /**
    * Normalize Indonesian informal slang and common typos for robust intent understanding.
@@ -67,10 +108,10 @@
     return '';
   }
 
-  function extractScheduleTime(raw) {
+  function extractScheduleTime(raw, nowDate = new Date()) {
     const q = String(raw || '');
     const norm = normalizeIndonesian(q);
-    const timeMatch = norm.match(/\b(?:jam|pukul)\s*(\d{1,2})(?:[.:](\d{2}))?\s*(pagi|siang|sore|malam)?\b/i)
+    const timeMatch = norm.match(/\b(?:jam|pukul)\s*(\d{1,2})(?:[.:](\d{2}))?\s*(pagi|siang|sore|malam|wib)?\b/i)
       || norm.match(/\b(\d{1,2})[.:](\d{2})\s*(wib|wita|wit|pagi|siang|sore|malam)?\b/i);
     const hasTomorrow = /\bbesok\b/i.test(norm);
     const hasToday = /\bhari\s+ini\b/i.test(norm);
@@ -90,27 +131,33 @@
       if (hour > 23 || minute > 59) { hour = null; minute = 0; }
     }
 
-    const base = new Date();
-    if (hasTomorrow) base.setDate(base.getDate() + 1);
+    const addDays = hasTomorrow ? 1 : (dayMatch && dayMatch[1] === 'lusa' ? 2 : 0);
+    const wibTarget = getWibDateParts(nowDate, addDays);
+
     if (hour !== null) {
-      base.setHours(hour, minute, 0, 0);
-      const dayLabel = hasTomorrow ? 'Besok' : (hasToday ? 'Hari ini' : (dayMatch ? dayMatch[1] : 'Hari ini'));
       const hh = String(hour).padStart(2, '0');
       const mm = String(minute).padStart(2, '0');
+      const dayLabel = hasTomorrow ? 'Besok' : (hasToday ? 'Hari ini' : (dayMatch ? dayMatch[1] : 'Hari ini'));
       return {
         hasExplicitTime: true,
-        iso: base.toISOString(),
-        label: `${dayLabel} ${hh}:${mm}`
+        timezone: 'WIB (UTC+7)',
+        iso: formatWibIso(wibTarget.year, wibTarget.month, wibTarget.day, hour, minute),
+        ymd: wibTarget.ymd,
+        dateReadable: wibTarget.dateReadable,
+        label: `${dayLabel} ${hh}:${mm} WIB`
       };
     }
     if (hasTomorrow || dayMatch) {
       return {
         hasExplicitTime: false,
+        timezone: 'WIB (UTC+7)',
         iso: '',
-        label: hasTomorrow ? 'Besok' : dayMatch[1]
+        ymd: wibTarget.ymd,
+        dateReadable: wibTarget.dateReadable,
+        label: hasTomorrow ? `Besok (${wibTarget.dateReadable})` : dayMatch[1]
       };
     }
-    return { hasExplicitTime: false, iso: '', label: '' };
+    return { hasExplicitTime: false, timezone: 'WIB (UTC+7)', iso: '', ymd: wibTarget.ymd, dateReadable: wibTarget.dateReadable, label: '' };
   }
 
   function resolveFileFromHistory(history) {
@@ -124,19 +171,155 @@
   }
 
   /**
-   * Understand & Plan: detects intent, ambiguity/clarification needs, multi-step analysis/content chaining,
-   * personal agenda vs recurring automation scheduling, and offline-local routing.
+   * Detect if the user is replying to a previous NOVA clarification question in conversationHistory.
+   */
+  function detectClarificationFollowUp(q, history) {
+    if (!Array.isArray(history) || history.length < 2) return null;
+    const lastNova = [...history].reverse().find((h) => h.role === 'assistant');
+    if (!lastNova) return null;
+    const novaTxt = String(lastNova.text || '');
+    if (!/Klarifikasi Diperlukan/i.test(novaTxt)) return null;
+    const prevUser = [...history].reverse().find((h) => h.role === 'user');
+    const prevGoal = String(prevUser?.text || '').trim();
+    if (!prevGoal) return null;
+    if (/laporan pekerjaan/i.test(novaTxt)) {
+      return { kind: 'work_report_followup', prevGoal, details: q };
+    }
+    if (/jadwal pekerjaan/i.test(novaTxt) || /kegiatan\/agenda apa saja/i.test(novaTxt)) {
+      return { kind: 'schedule_followup', prevGoal, details: q };
+    }
+    return null;
+  }
+
+  /**
+   * Understand & Plan: detects intent, ambiguity/clarification needs (anti-hallucination!),
+   * WIB dates, multi-step analysis/content chaining, personal agenda vs recurring automation,
+   * and offline-local routing.
    */
   function detectChatAgentIntent(rawText, opts = {}) {
     const q = String(rawText || '').trim();
     if (!q) {
       return { shouldUseAgent: false, needsClarification: false, reason: 'empty', requiresCompanion: false, steps: [] };
     }
-    const norm = normalizeIndonesian(q);
+    const nowDate = opts.now instanceof Date ? opts.now : new Date();
+    const wibToday = getWibDateParts(nowDate, 0);
+    const wibTomorrow = getWibDateParts(nowDate, 1);
+    const history = Array.isArray(opts.conversationHistory) ? opts.conversationHistory : [];
     const routingPolicy = String(opts.routingPolicy || 'auto');
     const isOnline = opts.isOnline !== false;
     const isStrictOffline = routingPolicy === 'offline-local' || !isOnline;
-    const history = Array.isArray(opts.conversationHistory) ? opts.conversationHistory : [];
+
+    // Handle direct follow-up reply to NOVA's clarification question!
+    const followUp = detectClarificationFollowUp(q, history);
+    if (followUp) {
+      if (followUp.kind === 'work_report_followup') {
+        const combined = `${followUp.prevGoal} — Detail pekerjaan nyata dari pengguna: ${followUp.details}`;
+        const explicitF = extractQuotedOrFilename(combined);
+        const isDesign = /desain\s+grafis|desain/i.test(followUp.prevGoal);
+        const targetFile = explicitF || (isDesign ? `laporan-desain-grafis-${wibToday.ymd}.md` : `laporan-pekerjaan-${wibToday.ymd}.md`);
+        const steps = [
+          {
+            id: 'chat-step-1',
+            order: 1,
+            title: 'Susun Laporan Pekerjaan Nyata (Tanpa Mengarang)',
+            agentRole: 'analyst',
+            target: isStrictOffline ? 'ollama-local' : 'cloud',
+            tool: isStrictOffline ? 'ollama.chat' : 'reasoning.synthesize',
+            args: {
+              instruction: `Susun laporan pekerjaan harian dalam Markdown untuk tanggal ${wibToday.dateReadable} WIB HANYA berdasarkan fakta yang diberikan pengguna berikut: "${followUp.details}". DILARANG KERAS mengarang proyek, klien, angka, atau progres fiktif di luar data pengguna. Sertakan: Ringkasan, Daftar Pekerjaan & Progres, Kendala (tulis "Tidak ada kendala dilaporkan" jika tidak disebutkan), dan Rencana Tindak Lanjut.`,
+              prompt: `Susun laporan pekerjaan tanggal ${wibToday.dateReadable} WIB HANYA dari fakta ini (jangan mengarang): ${followUp.details}`
+            },
+            contentFromPriorStep: false,
+            riskLevel: 'low',
+            requiresApproval: false,
+            needsCompanion: isStrictOffline,
+            preview: 'Menyusun laporan lengkap berbasis fakta aktual yang Anda berikan.',
+            rollbackStrategy: 'Read-only / non-destruktif.'
+          }
+        ];
+        if (Boolean(opts.companionConnected) || /novaworkspace|simpan|file/i.test(followUp.prevGoal)) {
+          steps.push({
+            id: 'chat-step-2',
+            order: 2,
+            title: `Simpan Laporan "${targetFile}" ke NovaWorkspace`,
+            agentRole: 'executor',
+            target: 'desktop-companion',
+            tool: 'files.write',
+            args: { path: targetFile, content: '' },
+            contentFromPriorStep: true,
+            riskLevel: 'medium',
+            requiresApproval: true,
+            needsCompanion: true,
+            preview: `Menyimpan laporan "${targetFile}" ke NovaWorkspace (wajib persetujuan + backup rollback).`,
+            rollbackStrategy: 'Backup otomatis dibuat sebelum eksekusi dan dapat di-rollback dari panel Audit.'
+          });
+        }
+        return {
+          shouldUseAgent: true,
+          needsClarification: false,
+          reason: 'clarification_followup_work_report',
+          requiresCompanion: steps.some((s) => s.needsCompanion),
+          steps
+        };
+      }
+
+      if (followUp.kind === 'schedule_followup') {
+        const combined = `${followUp.prevGoal} — Detail agenda nyata dari pengguna: ${followUp.details}`;
+        const schedTime = extractScheduleTime(combined, nowDate);
+        const steps = [
+          {
+            id: 'chat-step-1',
+            order: 1,
+            title: `Susun Jadwal Pekerjaan (${schedTime.dateReadable} WIB)`,
+            agentRole: 'analyst',
+            target: isStrictOffline ? 'ollama-local' : 'cloud',
+            tool: isStrictOffline ? 'ollama.chat' : 'reasoning.synthesize',
+            args: {
+              instruction: `Susun jadwal pekerjaan yang konkret untuk ${schedTime.dateReadable} (zona waktu WIB) HANYA berdasarkan daftar tugas & jam yang disampaikan pengguna: "${followUp.details}". DILARANG mengarang rapat atau tugas fiktif. Format rapi dengan blok waktu WIB dan urutan prioritas.`,
+              prompt: `Susun jadwal pekerjaan ${schedTime.dateReadable} WIB HANYA berdasarkan tugas ini (jangan mengarang): ${followUp.details}`
+            },
+            contentFromPriorStep: false,
+            riskLevel: 'low',
+            requiresApproval: false,
+            needsCompanion: isStrictOffline,
+            preview: `Menyusun jadwal pekerjaan ${schedTime.dateReadable} WIB dari daftar tugas Anda.`,
+            rollbackStrategy: 'Read-only / non-destruktif.'
+          }
+        ];
+        if (schedTime.hasExplicitTime && opts.companionConnected) {
+          steps.push({
+            id: 'chat-step-2',
+            order: 2,
+            title: `Simpan Pengingat Agenda (${schedTime.label})`,
+            agentRole: 'executor',
+            target: 'desktop-companion',
+            tool: 'scheduler.add',
+            args: {
+              kind: 'agenda',
+              name: followUp.details.slice(0, 100),
+              scheduledFor: schedTime.iso,
+              notes: `Jadwal: ${schedTime.label} (${schedTime.dateReadable}) — ${followUp.details}`,
+              action: 'agenda.reminder'
+            },
+            contentFromPriorStep: false,
+            riskLevel: 'medium',
+            requiresApproval: true,
+            needsCompanion: true,
+            preview: `Menyimpan pengingat agenda "${followUp.details.slice(0, 80)}" pada ${schedTime.label} (${schedTime.iso}) (wajib persetujuan).`,
+            rollbackStrategy: 'Agenda dapat dihapus kapan saja melalui scheduler.remove atau panel Keamanan & Audit.'
+          });
+        }
+        return {
+          shouldUseAgent: true,
+          needsClarification: false,
+          reason: 'clarification_followup_schedule',
+          requiresCompanion: steps.some((s) => s.needsCompanion),
+          steps
+        };
+      }
+    }
+
+    const norm = normalizeIndonesian(q);
     const steps = [];
     let order = 1;
 
@@ -163,7 +346,7 @@
 
     // Detect whether user wants deep analysis / recommendations / substantive report writing
     const asksAnalysis = /\b(?:analisis|evaluasi|rekomendasi|saran|bandingkan|kenapa|penyebab|diagnosa|optimal|upgrade|bagus\s+tidak|aman\s+tidak|rangkum|ringkas|kesimpulan)\b/i.test(norm);
-    const asksSubstantiveDoc = /\b(?:buat\s+laporan|tulis\s+laporan|simpan\s+laporan|laporan\s+(?:pekerjaan|kinerja|analisis|harian|mingguan|sistem|jaringan|perangkat)|buat\s+dokumen|tulis\s+dokumen|buat\s+ringkasan|simpan\s+analisis|simpan\s+hasil)\b/i.test(norm);
+    const asksSubstantiveDoc = /\b(?:buat\s+laporan|tulis\s+laporan|simpan\s+laporan|laporan\s+(?:pekerjaan|kinerja|analisis|harian|mingguan|sistem|jaringan|perangkat|desain)|buat\s+dokumen|tulis\s+dokumen|buat\s+ringkasan|simpan\s+analisis|simpan\s+hasil)\b/i.test(norm);
 
     // Detect recurring schedule-only requests FIRST so "jadwalkan cek wifi setiap 30 menit" doesn't also run an unrequested immediate check
     const asksScheduleList = /\b(?:lihat\s+jadwal|daftar\s+jadwal|cek\s+jadwal|lihat\s+agenda|daftar\s+agenda|cek\s+agenda)\b/i.test(norm);
@@ -222,7 +405,7 @@
     const asksDeleteFile = /\b(?:hapus\s+file|delete\s+file)\b/i.test(norm);
     const asksReadFile = /\b(?:baca\s+file|isi\s+file|tampilkan\s+file|analisis\s+file|rangkum\s+file|ringkas\s+file)\b/i.test(norm);
     const asksWriteNamedFile = /\b(?:buat\s+file|tulis\s+file|simpan\s+(?:ke\s+)?file)\b/i.test(norm) || (Boolean(explicitFile) && /\b(?:simpan\s+ke|tulis\s+ke|ekspor\s+ke|simpan\s+sebagai)\b/i.test(norm));
-    const asksListFiles = /\b(?:daftar\s+file|list\s+file|lihat\s+folder|isi\s+folder|cek\s+file|lihat\s+file|cek\s+workspace|isi\s+workspace|novaworkspace|file\s+apa\s+saja)\b/i.test(norm);
+    const asksListFiles = !asksSubstantiveDoc && /\b(?:daftar\s+file|list\s+file|lihat\s+folder|isi\s+folder|cek\s+file|lihat\s+file|cek\s+workspace|isi\s+workspace|file\s+apa\s+saja)\b/i.test(norm);
 
     if (asksDeleteFile) {
       if (!inferredFile) {
@@ -339,32 +522,35 @@
         preview: `Menjadwalkan otomatisasi read-only "${action}" setiap ${intervalMinutes} menit (wajib persetujuan).`
       });
     } else if (asksScheduleCreate) {
-      // Personal agenda / schedule for tomorrow / specific time — NEVER route to 60-min system.diagnostics!
-      const schedTime = extractScheduleTime(q);
-      const hasTopic = q.replace(/\b(?:tolong|buat|buatin|bikin|susun|atur|tambah|jadwalkan|jadwal|agenda|ingatkan|saya|untuk|besok|hari|ini|jam|pukul|pagi|siang|sore|malam|dong|ya|\d{1,2}(?:[.:]\d{2})?)\b/gi, '').trim().length >= 3;
-      if (!hasTopic && !schedTime.hasExplicitTime) {
+      // Personal agenda / schedule — NEVER route to 60-min system.diagnostics!
+      const schedTime = extractScheduleTime(q, nowDate);
+      const strippedTopic = norm
+        .replace(/\b(?:tolong|buat|susun|atur|tambah|jadwalkan|jadwal|agenda|ingatkan|pekerjaan|kerjaan|kerja|kegiatan|harian|saya|untuk|besok|hari|ini|jam|pukul|pagi|siang|sore|malam|dong|ya|wib|\d{1,2}(?:[.:]\d{2})?)\b/gi, '')
+        .replace(/[^a-z0-9\s]/gi, '')
+        .trim();
+      const hasConcreteTask = strippedTopic.length >= 4;
+
+      if (!hasConcreteTask && !schedTime.hasExplicitTime) {
         return {
           shouldUseAgent: true,
           needsClarification: true,
           reason: 'ambiguous_schedule_request',
           requiresCompanion: false,
-          clarifyingQuestion: 'Agar jadwalnya tepat, kegiatan/agenda apa saja yang ingin dijadwalkan, untuk hari/tanggal apa, dan mulai jam berapa?',
+          clarifyingQuestion: `Agar jadwal pekerjaan untuk ${schedTime.label || 'besok (' + wibTomorrow.dateReadable + ')'} (zona waktu WIB) realistis dan tidak mengarang agenda, sebutkan: (1) daftar tugas/prioritas yang ingin dikerjakan, (2) jam kerja (mis. 09:00–17:00 WIB), dan (3) jam rapat/deadline khusus bila ada.`,
           steps: []
         };
       }
-      // Step 1: Always synthesize a real, structured personal schedule/agenda with LLM!
       pushStep({
-        title: 'Susun Jadwal & Agenda Terstruktur',
+        title: `Susun Jadwal & Agenda (${schedTime.dateReadable} WIB)`,
         agentRole: 'analyst',
         target: isStrictOffline ? 'ollama-local' : 'cloud',
         tool: isStrictOffline ? 'ollama.chat' : 'reasoning.synthesize',
         args: {
-          instruction: `Susun agenda/jadwal yang konkret, realistis, dan terstruktur lengkap dengan blok waktu untuk permintaan pengguna: "${q}". Sertakan prioritas dan persiapan singkat.`,
-          prompt: `Susun agenda/jadwal terstruktur dengan blok waktu untuk: ${q}`
+          instruction: `Susun agenda/jadwal yang konkret dan terstruktur dalam zona waktu WIB untuk ${schedTime.dateReadable} HANYA berdasarkan permintaan pengguna: "${q}". Jangan mengarang rapat atau klien fiktif.`,
+          prompt: `Susun agenda terstruktur zona waktu WIB (${schedTime.dateReadable}) untuk: ${q}`
         },
-        preview: 'Menyusun rencana jadwal dan blok waktu yang konkret sesuai permintaan Anda.'
+        preview: `Menyusun rencana jadwal terstruktur zona waktu WIB (${schedTime.dateReadable}).`
       });
-      // Step 2: If an explicit time/event was given AND Companion is connected, ALSO offer saving it as a real local reminder/agenda item (with approval!)
       if (schedTime.hasExplicitTime && opts.companionConnected) {
         pushStep({
           title: `Simpan Pengingat Agenda (${schedTime.label})`,
@@ -374,27 +560,51 @@
           args: {
             kind: 'agenda',
             name: q.slice(0, 100),
-            scheduledFor: schedTime.iso || schedTime.label,
-            notes: `Jadwal: ${schedTime.label} — ${q}`,
+            scheduledFor: schedTime.iso,
+            notes: `Jadwal: ${schedTime.label} (${schedTime.dateReadable}) — ${q}`,
             action: 'agenda.reminder'
           },
           requiresApproval: true,
-          preview: `Menyimpan pengingat agenda "${q.slice(0, 80)}" pada ${schedTime.label} di Desktop Companion (wajib persetujuan).`
+          preview: `Menyimpan pengingat agenda "${q.slice(0, 80)}" pada ${schedTime.label} (${schedTime.iso}) di Desktop Companion (wajib persetujuan).`
         });
       }
     }
 
-    // 7. Chain LLM Analysis / Substantive Content Generation BEFORE files.write (NEVER hardcoded 3-line stubs!)
+    // 7. Anti-Hallucination Gate for Personal Work Reports without Concrete Task Details
+    const hasObservedSource = steps.some((s) => s.tool === 'system.diagnostics' || s.tool === 'network.diagnostics' || s.tool === 'files.read');
+    const isPersonalWorkReport = asksSubstantiveDoc && !hasObservedSource && /\b(?:laporan\s+pekerjaan|laporan\s+harian|laporan\s+desain)\b/i.test(norm);
+    if (isPersonalWorkReport) {
+      const strippedDetails = norm
+        .replace(/\b(?:tolong|buat|tulis|simpan|laporan|pekerjaan|desain|grafis|harian|hari|ini|di|ke|folder|novaworkspace|workspace|dan|saya|untuk|file|dong|ya)\b/gi, '')
+        .replace(/[a-z0-9._-]+\.(?:md|txt|json|csv)/gi, '')
+        .replace(/[^a-z0-9\s]/gi, '')
+        .trim();
+      const hasTaskDetailsInPrompt = strippedDetails.length >= 12 || /[:;-]/.test(q);
+      const hasPriorWorkContext = history.some((h) => h.role === 'user' && /\b(?:selesai|progres|revisi|banner|katalog|logo|proyek|klien|tugas)\b/i.test(String(h.text || '')));
+
+      if (!hasTaskDetailsInPrompt && !hasPriorWorkContext) {
+        return {
+          shouldUseAgent: true,
+          needsClarification: true,
+          reason: 'missing_work_report_details',
+          requiresCompanion: false,
+          clarifyingQuestion: `Agar laporan pekerjaan hari ini (${wibToday.dateReadable} WIB) akurat, substantif, dan tidak mengarang data, mohon sebutkan: (1) proyek/tugas yang dikerjakan hari ini, (2) status atau progres masing-masing (mis. selesai / 80%), dan (3) kendala atau rencana lanjutannya bila ada.`,
+          steps: []
+        };
+      }
+    }
+
+    // 8. Chain LLM Analysis / Substantive Content Generation BEFORE files.write (NEVER hardcoded 3-line stubs!)
     const needsSynthesisAfterReadOrDiag =
-      (steps.some((s) => s.tool === 'system.diagnostics' || s.tool === 'network.diagnostics' || s.tool === 'files.read') && (asksAnalysis || asksSubstantiveDoc)) ||
+      (hasObservedSource && (asksAnalysis || asksSubstantiveDoc)) ||
       asksSubstantiveDoc ||
       asksWriteNamedFile;
 
     if (needsSynthesisAfterReadOrDiag && !steps.some((s) => s.tool === 'reasoning.synthesize' || s.tool === 'ollama.chat')) {
-      const targetDoc = explicitFile || (asksSubstantiveDoc ? `laporan-${new Date().toISOString().slice(0, 10)}.md` : '');
+      const targetDoc = explicitFile || (asksSubstantiveDoc ? `laporan-${wibToday.ymd}.md` : '');
       const synthInstruction = (asksSubstantiveDoc || asksWriteNamedFile)
-        ? `Tulis konten dokumen/laporan Markdown yang LENGKAP, SUBSTANTIF, dan SIAP PAKAI (minimal memiliki Ringkasan Eksekutif, Temuan/Data Utama dari bukti langkah sebelumnya bila ada, Analisis, dan Rekomendasi/Tindak Lanjut konkret) untuk memenuhi permintaan: "${q}". Jangan menulis template kosong atau placeholder.`
-        : `Analisis secara mendalam seluruh data NYATA dari bukti langkah sebelumnya untuk menjawab: "${q}". Wajib sebutkan angka/metrik asli yang terukur dan berikan rekomendasi konkret yang bisa langsung dilakukan.`;
+        ? `Tulis konten dokumen/laporan Markdown tanggal ${wibToday.dateReadable} WIB yang LENGKAP, SUBSTANTIF, dan AKURAT HANYA berdasarkan bukti langkah sebelumnya atau fakta yang disampaikan pengguna pada permintaan: "${q}". DILARANG mengarang data/proyek/angka fiktif.`
+        : `Analisis secara mendalam seluruh data NYATA dari bukti langkah sebelumnya untuk menjawab: "${q}". Wajib sebutkan angka/metrik asli yang terukur dan berikan rekomendasi konkret.`;
       pushStep({
         title: (asksSubstantiveDoc || asksWriteNamedFile) ? 'Susun Isi Dokumen/Laporan Substantif' : 'Analisis Berbasis Data Nyata & Rekomendasi',
         agentRole: 'analyst',
@@ -402,17 +612,16 @@
         tool: isStrictOffline ? 'ollama.chat' : 'reasoning.synthesize',
         args: { instruction: synthInstruction, prompt: synthInstruction },
         preview: (asksSubstantiveDoc || asksWriteNamedFile)
-          ? `Menyusun isi lengkap dokumen${targetDoc ? ' "' + targetDoc + '"' : ''} berbasis bukti nyata sebelum disimpan.`
+          ? `Menyusun isi lengkap dokumen${targetDoc ? ' "' + targetDoc + '"' : ''} berbasis bukti nyata (tanggal WIB ${wibToday.ymd}) sebelum disimpan.`
           : 'Menganalisis data nyata yang terbaca dan menyusun rekomendasi konkret.'
       });
     }
 
-    // 8. If user explicitly asked to SAVE/WRITE a file or report, chain files.write AFTER synthesis using contentFromPriorStep!
+    // 9. If user explicitly asked to SAVE/WRITE a file or report, chain files.write AFTER synthesis using contentFromPriorStep!
     if ((asksSubstantiveDoc || asksWriteNamedFile) && !steps.some((s) => s.tool === 'files.write')) {
-      const dateTag = new Date().toISOString().slice(0, 10);
-      const targetFile = explicitFile || `laporan-${dateTag}.md`;
-      // Only write to disk if user asked to save/write a file OR explicitly named a file (or asked "buat laporan" with Companion connected)
-      const wantsFileWrite = Boolean(explicitFile) || /\b(?:simpan|tulis\s+file|buat\s+file|ke\s+file|simpan\s+laporan|workspace)\b/i.test(norm) || (asksSubstantiveDoc && Boolean(opts.companionConnected));
+      const isDesign = /\bdesain\s+grafis\b/i.test(norm);
+      const targetFile = explicitFile || (isDesign ? `laporan-desain-grafis-${wibToday.ymd}.md` : `laporan-${wibToday.ymd}.md`);
+      const wantsFileWrite = Boolean(explicitFile) || /\b(?:simpan|tulis\s+file|buat\s+file|ke\s+file|simpan\s+laporan|novaworkspace|workspace)\b/i.test(norm) || (asksSubstantiveDoc && Boolean(opts.companionConnected));
       if (wantsFileWrite) {
         pushStep({
           title: `Simpan Dokumen "${targetFile}" ke NovaWorkspace`,
@@ -422,12 +631,12 @@
           args: { path: targetFile, content: '' },
           contentFromPriorStep: true,
           requiresApproval: true,
-          preview: `Menyimpan dokumen lengkap "${targetFile}" hasil penyusunan NOVA ke NovaWorkspace (wajib persetujuan + backup rollback).`
+          preview: `Menyimpan dokumen lengkap "${targetFile}" (WIB ${wibToday.ymd}) ke NovaWorkspace (wajib persetujuan + backup rollback).`
         });
       }
     }
 
-    // 9. Strict Offline-Local Mode: route ALL prompts to local Ollama, NEVER cloud!
+    // 10. Strict Offline-Local Mode: route ALL prompts to local Ollama, NEVER cloud!
     if (!steps.length && isStrictOffline) {
       pushStep({
         title: 'Penalaran Lokal via Ollama (Mode Offline)',
@@ -453,10 +662,58 @@
   }
 
   /**
-   * Data-driven substantive local analysis when cloud LLM is unavailable or offline.
-   * Uses ACTUAL measured metrics (never generic boilerplate).
+   * Deterministic CSV parser & exact numeric calculator (zero arithmetic hallucinations!).
    */
-  function buildEvidenceGroundedAnalysis(goal, evidence) {
+  function analyzeCsvContent(filePath, content) {
+    const rawLines = String(content || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (rawLines.length < 2 || !rawLines[0].includes(',')) return null;
+    const headers = rawLines[0].split(',').map((h) => h.trim());
+    const rows = rawLines.slice(1).map((line) => line.split(',').map((c) => c.trim()));
+    const lowerH = headers.map((h) => h.toLowerCase());
+    const qtyIdx = lowerH.findIndex((h) => /^(qty|jumlah|kuantitas|unit|terjual|pcs)$/.test(h));
+    const priceIdx = lowerH.findIndex((h) => /^(harga|price|harga_satuan|tarif|nominal)$/.test(h));
+    const nameIdx = lowerH.findIndex((h) => /^(produk|nama|item|barang|judul|kategori)$/.test(h));
+
+    const lines = [
+      `# Analisis Data CSV \`${filePath || 'data.csv'}\``,
+      `- **Struktur:** ${rawLines.length} baris non-kosong (1 header + ${rows.length} baris data) · Kolom: ${headers.join(', ')}`
+    ];
+
+    if (qtyIdx >= 0 && priceIdx >= 0) {
+      let totalQty = 0;
+      let totalRevenue = 0;
+      const breakdown = [];
+      for (const r of rows) {
+        const qty = Number(String(r[qtyIdx] || '0').replace(/[^0-9.-]/g, ''));
+        const price = Number(String(r[priceIdx] || '0').replace(/[^0-9.-]/g, ''));
+        if (Number.isFinite(qty) && Number.isFinite(price)) {
+          const sub = qty * price;
+          totalQty += qty;
+          totalRevenue += sub;
+          const label = nameIdx >= 0 ? (r[nameIdx] || '-') : r[0];
+          breakdown.push(`  - **${label}:** ${qty} × ${formatRupiah(price)} = **${formatRupiah(sub)}**`);
+        }
+      }
+      lines.push(`- **Rincian Perhitungan Akurat:**`);
+      lines.push(...breakdown);
+      lines.push(`- **Total Kuantitas:** ${totalQty} unit`);
+      lines.push(`- **Total Omzet / Nilai:** **${formatRupiah(totalRevenue)}**`);
+      if (totalQty > 0) {
+        lines.push(`- **Rata-rata Harga per Unit:** ${formatRupiah(totalRevenue / totalQty)}`);
+      }
+    } else {
+      lines.push(`- **Cuplikan Data:**\n\`\`\`\n${rawLines.slice(0, 12).join('\n')}\n\`\`\``);
+    }
+    return lines.join('\n');
+  }
+
+  /**
+   * Data-driven substantive local analysis when cloud LLM is unavailable or offline.
+   * Uses ACTUAL measured metrics or user-provided facts (never fabricates!).
+   */
+  function buildEvidenceGroundedAnalysis(goal, evidence, opts = {}) {
+    const nowDate = opts.now instanceof Date ? opts.now : new Date();
+    const wibToday = getWibDateParts(nowDate, 0);
     const sections = [];
     const diagEv = (evidence || []).find((e) => e.ok && e.tool === 'system.diagnostics' && e.data);
     const netEv = (evidence || []).find((e) => e.ok && e.tool === 'network.diagnostics' && e.data);
@@ -483,7 +740,7 @@
       }
 
       sections.push([
-        `# Analisis & Rekomendasi Perangkat (${d.hostname || 'Windows'})`,
+        `# Analisis & Rekomendasi Perangkat (${d.hostname || 'Windows'} · ${wibToday.dateReadable} WIB)`,
         '',
         '## 1. Ringkasan Data Terukur',
         `- **Perangkat & OS:** ${d.hostname || '-'} (${d.platform || '-'} ${d.arch || ''} ${d.release || ''})`,
@@ -521,7 +778,7 @@
         recs.push(`Sinyal Wi-Fi ${wifi.ssid || ''} lemah (${wifi.signalPercent}%) — dekatkan posisi ke router atau gunakan band 5 GHz bebas halangan.`);
       }
       sections.push([
-        `# Analisis Jaringan (${wifi.ssid || 'Koneksi Aktif'})`,
+        `# Analisis Jaringan (${wifi.ssid || 'Koneksi Aktif'} · ${wibToday.dateReadable} WIB)`,
         '',
         '## 1. Metrik Terukur',
         `- **Wi-Fi Link:** ${wifi.ssid || '-'} (${wifi.signalPercent ?? '-'}%, ${wifi.band || '-'}, Link ${wifi.receiveMbps ?? '-'}/${wifi.transmitMbps ?? '-'} Mbps)`,
@@ -535,27 +792,42 @@
 
     if (readEv) {
       const content = String(readEv.data.content || readEv.output || '');
-      const lineCount = content.split(/\r?\n/).length;
-      const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
-      sections.push([
-        `# Ringkasan & Analisis File \`${readEv.data.path || ''}\``,
-        `- **Statistik:** ${lineCount} baris · ${wordCount} kata · ${readEv.data.size ?? Buffer.byteLength(content, 'utf8')} byte`,
-        `- **Cuplikan Utama:**`,
-        content.slice(0, 600)
-      ].join('\n'));
+      const filePath = readEv.data.path || '';
+      const csvReport = /\.csv$/i.test(filePath) ? analyzeCsvContent(filePath, content) : null;
+      if (csvReport) {
+        sections.push(csvReport);
+      } else {
+        const nonEmptyLines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+        const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
+        sections.push([
+          `# Ringkasan & Analisis File \`${filePath}\``,
+          `- **Statistik:** ${nonEmptyLines.length} baris non-kosong · ${wordCount} kata · ${readEv.data.size ?? Buffer.byteLength(content, 'utf8')} byte`,
+          `- **Cuplikan Utama:**`,
+          content.slice(0, 600)
+        ].join('\n'));
+      }
     }
 
     if (!sections.length) {
       const norm = normalizeIndonesian(goal);
       if (/\b(?:jadwal|agenda|ingatkan|meeting|rapat)\b/i.test(norm)) {
-        const t = extractScheduleTime(goal);
-        const topic = String(goal || '').trim();
+        const t = extractScheduleTime(goal, nowDate);
         sections.push([
-          `# Rencana Agenda (${t.label || 'Sesuai Permintaan'})`,
-          `- **Kegiatan Utama:** ${topic}`,
-          `- **Waktu Mulai:** ${t.label || 'Menunggu konfirmasi jam'}`,
-          `- **Persiapan (15 menit sebelumnya):** Siapkan catatan, materi utama, dan pastikan perangkat/koneksi siap.`,
-          `- **Tindak Lanjut:** Catat keputusan dan action items setelah agenda selesai.`
+          `# Rencana Jadwal & Agenda (${t.dateReadable} · WIB)`,
+          `- **Rincian dari Pengguna:** ${String(goal || '').trim()}`,
+          `- **Waktu Utama:** ${t.label || (t.dateReadable + ' (WIB)')}`,
+          `- **Persiapan (15 menit sebelum mulai):** Siapkan catatan, materi utama, dan pastikan perangkat siap.`,
+          `- **Catatan:** Disusun langsung dari informasi yang Anda sampaikan tanpa menambah agenda fiktif.`
+        ].join('\n'));
+      } else if (/\b(?:laporan\s+pekerjaan|laporan\s+desain)\b/i.test(norm)) {
+        sections.push([
+          `# Laporan Pekerjaan (${wibToday.dateReadable} · WIB)`,
+          '',
+          '## 1. Ringkasan Pekerjaan Aktual',
+          `- **Fakta yang Dilaporkan:** ${String(goal || '').trim()}`,
+          '',
+          '## 2. Catatan & Tindak Lanjut',
+          '- Laporan ini disusun langsung dari data yang Anda berikan tanpa mengarang proyek, klien, atau angka tambahan.'
         ].join('\n'));
       }
     }
@@ -572,7 +844,6 @@
     const evList = Array.isArray(evidence) ? evidence : [];
     const stepList = Array.isArray(steps) ? steps : [];
 
-    // Rule 1: Any failed executed step must be flagged honestly
     const failed = evList.filter((e) => !e.ok);
     if (failed.length) {
       issues.push({
@@ -582,8 +853,7 @@
       });
     }
 
-    // Rule 2: Personal agenda/schedule MUST NOT be misrouted to system.diagnostics!
-    const isPersonalAgenda = /\b(?:jadwal|agenda)\b/i.test(normGoal) && /\b(?:besok|rapat|meeting|belajar|kerja|olahraga|kegiatan|jam|pukul|acara)\b/i.test(normGoal);
+    const isPersonalAgenda = /\b(?:jadwal|agenda)\b/i.test(normGoal) && /\b(?:besok|rapat|meeting|belajar|kerja|pekerjaan|olahraga|kegiatan|jam|pukul|acara)\b/i.test(normGoal);
     if (isPersonalAgenda && stepList.some((s) => s.tool === 'scheduler.add' && s.args?.action === 'system.diagnostics')) {
       issues.push({
         code: 'WRONG_SCHEDULE_ACTION',
@@ -592,7 +862,6 @@
       });
     }
 
-    // Rule 3: Substantive report/document MUST NOT be a short stub/template!
     const writeStep = stepList.find((s) => s.tool === 'files.write');
     if (writeStep) {
       const content = String(writeStep.args?.content || '');
@@ -606,7 +875,6 @@
       }
     }
 
-    // Rule 4: Laptop/network analysis MUST reference real measured data, not generic refusal!
     const diagEv = evList.find((e) => e.ok && e.tool === 'system.diagnostics' && e.data);
     const synthEv = evList.find((e) => e.ok && (e.tool === 'reasoning.synthesize' || e.tool === 'ollama.chat'));
     if (diagEv && synthEv) {
@@ -632,7 +900,6 @@
       }
     }
 
-    // Rule 5: apps.open must have process verification
     const appEv = evList.find((e) => e.ok && e.tool === 'apps.open');
     if (appEv && appEv.data && appEv.data.verified === false) {
       issues.push({
@@ -743,7 +1010,7 @@
       if (!jobs.length) return `✅ **Jadwal & Agenda Lokal:** Belum ada jadwal aktif.`;
       return `✅ **Jadwal & Agenda Lokal (${jobs.length}):**\n` + jobs.map((j) =>
         j.kind === 'agenda'
-          ? `- \`${j.id}\` — **${j.name}** (Agenda · ${j.scheduledFor || 'terjadwal'})`
+          ? `- \`${j.id}\` — **${j.name}** (Agenda · ${j.scheduledFor || 'terjadwal'} · status: ${j.status || 'scheduled'})`
           : `- \`${j.id}\` — ${j.name} (${j.action}, setiap ${j.intervalMinutes} menit)`
       ).join('\n');
     }
@@ -774,9 +1041,13 @@
 
   return {
     SENSITIVE_TOOLS,
+    getWibDateParts,
+    formatWibIso,
+    formatRupiah,
     normalizeIndonesian,
     extractQuotedOrFilename,
     extractScheduleTime,
+    analyzeCsvContent,
     detectChatAgentIntent,
     buildEvidenceGroundedAnalysis,
     evaluateAcceptance,

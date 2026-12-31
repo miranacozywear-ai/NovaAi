@@ -65,7 +65,7 @@ async function runOllamaChat({ model = '', prompt = '', system = '', ollamaUrl =
         model: targetModel,
         messages,
         stream: false,
-        options: { num_predict: maxTokens, temperature: 0.35 }
+        options: { num_predict: maxTokens, temperature: Number.isFinite(Number(arguments[0]?.temperature)) ? Number(arguments[0].temperature) : 0.15 }
       }),
       signal: ctrl.signal
     });
