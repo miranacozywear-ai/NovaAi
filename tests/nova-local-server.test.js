@@ -98,6 +98,24 @@ async function run() {
       assert.strictEqual(nv.status, 200);
       assert.strictEqual(JSON.parse(nv.body).databaseAccess, false);
     });
+
+    await test('Local Companion bridge blocks cross-origin & missing X-Nova-Session (403)', async () => {
+      const noHdr = await request(port, '/local-companion/health', { Host: `127.0.0.1:${port}` });
+      assert.strictEqual(noHdr.status, 403);
+
+      const evilOrigin = await request(port, '/local-companion/health', {
+        Host: `127.0.0.1:${port}`,
+        Origin: 'https://evil.example.com',
+        'X-Nova-Session': 'sess-test'
+      });
+      assert.strictEqual(evilOrigin.status, 403);
+
+      const evilHost = await request(port, '/local-companion/health', {
+        Host: 'attacker.local:3000',
+        'X-Nova-Session': 'sess-test'
+      });
+      assert.strictEqual(evilHost.status, 403);
+    });
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

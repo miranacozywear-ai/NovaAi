@@ -3999,7 +3999,7 @@
                 const note=String(fc?.args?.catatan||'').trim();
                 const saved=addStoreMemory(note);
                 toast(saved?'Disimpan ke memori: '+note:'Memori gagal disimpan.');
-                try{if(liveWs&&liveWs.readyState===1)liveWs.send(JSON.stringify({toolResponse:{functionResponses:[{id:fc.id,name:fc.name,response:{result:{ok:saved,catatan:note,pesan:saved?'Sudah disimpan ke memori lokal Zandila.':'Gagal menyimpan.'}}}]}}));}catch(e){}
+                try{if(liveWs&&liveWs.readyState===1)liveWs.send(JSON.stringify({toolResponse:{functionResponses:[{id:fc.id,name:fc.name,response:{result:{ok:saved,catatan:note,pesan:saved?'Sudah disimpan ke memori lokal NOVA.':'Gagal menyimpan.'}}}]}}));}catch(e){}
               }
               else if(fc.name==='buka_tautan_zandila'){
                 const res=openAllowedQuickLink(fc?.args?.tujuan,fc?.args?.kata_kunci);
@@ -4703,7 +4703,7 @@
       e.preventDefault();e.stopImmediatePropagation();
       addStoreMemory(mAdd[1]);
       add($('messages'),'div',undefined,'user-msg').append(node('div',txt));
-      render({title:'Memori tersimpan',summary:'Siap, aku ingat: "'+mAdd[1].trim()+'". Total '+loadStoreMemory().length+' catatan tersimpan di perangkat ini.',headers:[],rows:[],totalRows:0,general:true,routeMode:'Memori lokal Zandila'},false);
+      render({title:'Memori tersimpan',summary:'Siap, aku ingat: "'+mAdd[1].trim()+'". Total '+loadStoreMemory().length+' catatan tersimpan di perangkat ini.',headers:[],rows:[],totalRows:0,general:true,routeMode:'Memori lokal NOVA'},false);
       qEl.value='';resize();syncWelcomeMode();scrollBottom();saveThread();
       return;
     }
@@ -4711,7 +4711,7 @@
       e.preventDefault();e.stopImmediatePropagation();
       const list=loadStoreMemory();
       add($('messages'),'div',undefined,'user-msg').append(node('div',txt));
-      render({title:'Memori toko tersimpan',summary:list.length?list.length+' catatan aktif yang selalu diingat Zandila:\n'+list.map((x,i)=>(i+1)+'. '+x).join('\n'):'Belum ada catatan memori. Ketik "ingat: jadwal kirim ekspedisi jam 4 sore" atau ucapkan saat suara live.',headers:[],rows:[],totalRows:0,general:true,routeMode:'Memori lokal Zandila'},false);
+      render({title:'Memori tersimpan',summary:list.length?list.length+' catatan aktif yang selalu diingat NOVA:\n'+list.map((x,i)=>(i+1)+'. '+x).join('\n'):'Belum ada catatan memori. Ketik "ingat target proyek hari Jumat" atau ucapkan saat suara live.',headers:[],rows:[],totalRows:0,general:true,routeMode:'Memori lokal NOVA'},false);
       qEl.value='';resize();syncWelcomeMode();scrollBottom();saveThread();
       return;
     }
@@ -4719,7 +4719,7 @@
       e.preventDefault();e.stopImmediatePropagation();
       clearStoreMemory();
       add($('messages'),'div',undefined,'user-msg').append(node('div',txt));
-      render({title:'Memori dibersihkan',summary:'Semua catatan memori lokal di perangkat ini sudah dihapus.',headers:[],rows:[],totalRows:0,general:true,routeMode:'Memori lokal Zandila'},false);
+      render({title:'Memori dibersihkan',summary:'Semua catatan memori lokal di perangkat ini sudah dihapus.',headers:[],rows:[],totalRows:0,general:true,routeMode:'Memori lokal NOVA'},false);
       qEl.value='';resize();syncWelcomeMode();scrollBottom();saveThread();
     }
   },true);

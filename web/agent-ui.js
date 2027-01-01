@@ -34,6 +34,8 @@
     lnaPermission: 'unknown', // 'granted' | 'prompt' | 'denied' | 'revoked' | 'unsupported' | 'unknown'
     companionConnected: false,
     companionAutoConnect: false,
+    localCompanionProxy: '',
+    manualDisconnected: false,
     companionHalted: false,
     diagnostics: null,
     toolRegistry: [],
@@ -133,6 +135,9 @@
       const json = await resp.json().catch(() => null);
       if (resp.ok && json && json.ok) {
         state.localStatus = json;
+        if (json.localMode && json.companionProxyPath) {
+          state.localCompanionProxy = String(json.companionProxyPath).replace(/\/+$/, '');
+        }
         return json;
       }
     } catch (e) {}
@@ -165,23 +170,26 @@
   }
 
   async function apiCompanion(path, { method = 'GET', body = null, allowUnpaired = false } = {}) {
-    if (!allowUnpaired && !_companionTokenMemory && !state.companionAutoConnect) {
+    const useLocalBridge = Boolean(state.localCompanionProxy && !state.manualDisconnected);
+    if (!useLocalBridge && !allowUnpaired && !_companionTokenMemory && !state.companionAutoConnect) {
       throw new Error('Pairing Token Desktop Companion belum diisi.');
     }
-    if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
+    if (!useLocalBridge && (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked')) {
       throw new Error('Izin Local Network Access ditolak/dicabut oleh browser. Aktifkan kembali di Pengaturan Situs browser.');
     }
-    const url = state.companionUrl.replace(/\/+$/, '') + path;
+    const url = useLocalBridge
+      ? (state.localCompanionProxy + path)
+      : (state.companionUrl.replace(/\/+$/, '') + path);
     const headers = {
       'X-Nova-Session': SESSION_ID,
       'X-Nova-User': state.authStatus?.userId || 'owner'
     };
-    if (_companionTokenMemory) {
+    if (!useLocalBridge && _companionTokenMemory) {
       headers['X-Nova-Token'] = _companionTokenMemory;
     }
     const opts = {
       method,
-      credentials: 'include',
+      credentials: useLocalBridge ? 'same-origin' : 'include',
       headers
     };
     if (body !== null) {
@@ -205,8 +213,12 @@
 
   async function refreshCompanion(silent = true) {
     try {
-      // Zero-friction auto-connect check via signed HttpOnly cookie (one-time pairing)
-      if (!_companionTokenMemory) {
+      const useLocalBridge = Boolean(state.localCompanionProxy && !state.manualDisconnected);
+      if (useLocalBridge) {
+        // Local-first Desktop App: automatically authenticated via same-origin local server bridge (zero manual token!)
+        state.companionAutoConnect = true;
+      } else if (!_companionTokenMemory) {
+        // Zero-friction auto-connect check via signed HttpOnly cookie (one-time pairing)
         const sess = await apiCompanion('/api/session', { allowUnpaired: true }).catch(() => null);
         if (!sess || !sess.authenticated) {
           state.companionConnected = false;
@@ -746,20 +758,32 @@
           <span class="nh-tag ${state.companionConnected ? 'risk-low' : 'risk-medium'}">${state.companionConnected ? 'TERHUBUNG' : 'TERPUTUS'}</span>
         </div>
         <div class="nh-row">
-          <span class="nh-tag ${lnaCls}">${esc(lnaLabel)}</span>
-          <span class="nh-tag risk-low">${state.companionAutoConnect ? 'Auto-Connect: HttpOnly Cookie (Pairing 1x)' : 'Token: RAM-Only Closure (Non-Storage)'}</span>
+          ${state.localCompanionProxy ? `
+            <span class="nh-tag risk-low">MODE LOKAL: AUTO-CONNECT TANPA TOKEN</span>
+          ` : `
+            <span class="nh-tag ${lnaCls}">${esc(lnaLabel)}</span>
+            <span class="nh-tag risk-low">${state.companionAutoConnect ? 'Auto-Connect: HttpOnly Cookie (Pairing 1x)' : 'Token: RAM-Only Closure (Non-Storage)'}</span>
+          `}
         </div>
-        ${(state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') ? `
+        ${(!state.localCompanionProxy && (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked')) ? `
           <div class="nh-output" style="color:#ef4444;">Akses Local Network ditolak/dicabut oleh browser. Buka ikon pengaturan situs di bilah alamat browser → izinkan <strong>Local Network Access</strong>, lalu klik Hubungkan lagi.</div>
         ` : ''}
-        <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Cukup pairing <strong>sekali</strong> — sesi otomatis tersimpan aman pada <code>HttpOnly Cookie</code> lokal (tidak dapat dibaca JavaScript/XSS) sehingga NOVA langsung terhubung otomatis saat dibuka kembali.</div>
-        <input class="nh-input" id="nhCompUrl" value="${esc(state.companionUrl)}" placeholder="http://127.0.0.1:47821" />
-        <input class="nh-input" id="nhCompToken" type="password" value="" placeholder="${state.companionAutoConnect ? 'Terhubung otomatis (HttpOnly Auto-Connect)' : (_companionTokenMemory ? '•••••••• (Tersimpan di RAM sesi ini)' : 'Tempel Pairing Token 1x saja (nova_...)')}" />
-        <div class="nh-row">
-          <button type="button" class="nh-btn primary" id="nhCompConnect">Hubungkan &amp; Uji</button>
-          <button type="button" class="nh-btn" id="nhCompDisconnect">Putuskan</button>
-          ${state.companionConnected ? `<button type="button" class="nh-btn danger" id="nhCompRevoke">Cabut &amp; Rotasi Token</button>` : ''}
-        </div>
+        ${state.localCompanionProxy ? `
+          <div class="nh-muted">Aplikasi berjalan lokal di perangkat Anda (<code>127.0.0.1</code>) dan terhubung otomatis ke NOVA Desktop Companion tanpa perlu memasukkan token manual.</div>
+          <div class="nh-row">
+            <button type="button" class="nh-btn primary" id="nhCompConnect">${state.companionConnected ? 'Segarkan Status PC' : 'Hubungkan Ulang'}</button>
+            <button type="button" class="nh-btn" id="nhCompDisconnect">Putuskan</button>
+          </div>
+        ` : `
+          <div class="nh-muted">Berjalan eksklusif di <code>127.0.0.1:47821</code> (tidak pernah terekspos ke internet). Cukup pairing <strong>sekali</strong> — sesi otomatis tersimpan aman pada <code>HttpOnly Cookie</code> lokal (tidak dapat dibaca JavaScript/XSS) sehingga NOVA langsung terhubung otomatis saat dibuka kembali.</div>
+          <input class="nh-input" id="nhCompUrl" value="${esc(state.companionUrl)}" placeholder="http://127.0.0.1:47821" />
+          <input class="nh-input" id="nhCompToken" type="password" value="" placeholder="${state.companionAutoConnect ? 'Terhubung otomatis (HttpOnly Auto-Connect)' : (_companionTokenMemory ? '•••••••• (Tersimpan di RAM sesi ini)' : 'Tempel Pairing Token 1x saja (nova_...)')}" />
+          <div class="nh-row">
+            <button type="button" class="nh-btn primary" id="nhCompConnect">Hubungkan &amp; Uji</button>
+            <button type="button" class="nh-btn" id="nhCompDisconnect">Putuskan</button>
+            ${state.companionConnected ? `<button type="button" class="nh-btn danger" id="nhCompRevoke">Cabut &amp; Rotasi Token</button>` : ''}
+          </div>
+        `}
         <div class="nh-muted" id="nhCompMsg"></div>
       </div>
       ${d ? `
@@ -795,19 +819,26 @@
     `;
     document.getElementById('nhCompConnect').addEventListener('click', async () => {
       const msg = document.getElementById('nhCompMsg');
-      state.companionUrl = document.getElementById('nhCompUrl').value.trim() || 'http://127.0.0.1:47821';
-      const typedTok = document.getElementById('nhCompToken').value.trim();
-      if (typedTok) _companionTokenMemory = typedTok;
-      localStorage.setItem(KEYS.COMPANION_URL, state.companionUrl);
-      await probeLocalNetworkPermission();
-      msg.textContent = 'Menghubungkan & memasang sesi auto-connect ke 127.0.0.1…';
+      state.manualDisconnected = false;
+      const urlEl = document.getElementById('nhCompUrl');
+      const tokEl = document.getElementById('nhCompToken');
+      if (urlEl) {
+        state.companionUrl = urlEl.value.trim() || 'http://127.0.0.1:47821';
+        localStorage.setItem(KEYS.COMPANION_URL, state.companionUrl);
+      }
+      if (tokEl && tokEl.value.trim()) _companionTokenMemory = tokEl.value.trim();
+      if (!state.localCompanionProxy) await probeLocalNetworkPermission();
+      msg.textContent = state.localCompanionProxy ? 'Menghubungkan otomatis ke Desktop Companion lokal…' : 'Menghubungkan & memasang sesi auto-connect ke 127.0.0.1…';
       try {
         await refreshCompanion(false);
         renderHub();
       } catch (e) { msg.textContent = 'Gagal: ' + e.message; }
     });
     document.getElementById('nhCompDisconnect').addEventListener('click', async () => {
-      try { await apiCompanion('/api/auth/logout', { method: 'POST', body: {}, allowUnpaired: true }); } catch (e) {}
+      state.manualDisconnected = true;
+      if (!state.localCompanionProxy) {
+        try { await apiCompanion('/api/auth/logout', { method: 'POST', body: {}, allowUnpaired: true }); } catch (e) {}
+      }
       _companionTokenMemory = '';
       state.companionAutoConnect = false;
       state.companionConnected = false;
@@ -1507,22 +1538,23 @@
 
   window.NOVA_AGENT_BRIDGE = buildAgentBridge();
 
-  window.addEventListener('DOMContentLoaded', () => {
+  window.addEventListener('DOMContentLoaded', async () => {
     injectEntryButtons();
     probeLocalNetworkPermission();
     refreshAuthStatus();
-    refreshLocalStatus();
-    refreshCompanion(true);
+    await refreshLocalStatus();
+    await refreshCompanion(true);
 
-    // Lightweight auto-reconnect watchdog: reconnects automatically via persistent HttpOnly cookie
-    // when Desktop Companion starts/restarts or network returns, without re-entering token.
-    const trySilentReconnect = () => {
-      if (!document.hidden && !state.companionConnected) {
+    // Lightweight auto-reconnect watchdog: reconnects automatically when Desktop Companion
+    // starts/restarts or network returns, without re-entering any token.
+    const trySilentReconnect = async () => {
+      if (!document.hidden && !state.companionConnected && !state.manualDisconnected) {
+        if (!state.localCompanionProxy) await refreshLocalStatus();
         refreshCompanion(true);
       }
     };
     window.addEventListener('online', trySilentReconnect);
     document.addEventListener('visibilitychange', trySilentReconnect);
-    setInterval(trySilentReconnect, 12000);
+    setInterval(trySilentReconnect, 10000);
   });
 })();

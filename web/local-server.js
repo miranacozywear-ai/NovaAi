@@ -133,6 +133,87 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+function readLocalCompanionToken() {
+  const tokenPath = path.join(os.homedir(), '.nova-companion', 'token.secret');
+  try {
+    return fs.existsSync(tokenPath) ? fs.readFileSync(tokenPath, 'utf8').trim() : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+async function readRawBody(req, maxBytes = 2 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const c of req) {
+    const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+    total += buf.length;
+    if (total > maxBytes) throw new Error('Body melebihi batas 2 MB.');
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function proxyToLocalCompanion(req, res, targetPath, activePort) {
+  const expectedOrigin = `http://${HOST}:${activePort}`;
+  const hostHdr = String(req.headers.host || '').toLowerCase();
+  const originHdr = String(req.headers.origin || '').toLowerCase();
+  const sessionHdr = String(req.headers['x-nova-session'] || '').trim();
+
+  // Strict same-origin + anti-CSRF + anti-DNS-rebinding guard:
+  // Only the local NOVA UI at http://127.0.0.1:<port> sending X-Nova-Session may use this bridge.
+  if (hostHdr !== `${HOST}:${activePort}`) {
+    return sendJson(res, 403, { ok: false, error: 'Host tidak diizinkan untuk bridge lokal.' });
+  }
+  if (originHdr && originHdr !== expectedOrigin) {
+    return sendJson(res, 403, { ok: false, error: 'Origin lintas situs diblokir oleh bridge lokal.' });
+  }
+  if (!sessionHdr) {
+    return sendJson(res, 403, { ok: false, error: 'Header X-Nova-Session wajib untuk bridge lokal.' });
+  }
+
+  const token = readLocalCompanionToken();
+  if (!token) {
+    return sendJson(res, 503, { ok: false, error: 'Token Desktop Companion lokal belum ditemukan. Pastikan NOVA Desktop Companion sudah berjalan.' });
+  }
+
+  const method = String(req.method || 'GET').toUpperCase();
+  const bodyBuf = (method === 'POST' || method === 'PUT' || method === 'PATCH') ? await readRawBody(req) : null;
+
+  const companionPort = Number(process.env.NOVA_COMPANION_PORT || 47821);
+  const proxyReq = http.request({
+    host: '127.0.0.1',
+    port: companionPort,
+    path: targetPath,
+    method,
+    headers: {
+      'Origin': expectedOrigin,
+      'X-Nova-Token': token,
+      'X-Nova-Session': sessionHdr,
+      'X-Nova-User': String(req.headers['x-nova-user'] || 'owner'),
+      ...(bodyBuf && bodyBuf.length ? { 'Content-Type': req.headers['content-type'] || 'application/json', 'Content-Length': bodyBuf.length } : {})
+    },
+    timeout: 95000
+  }, (proxyRes) => {
+    res.statusCode = proxyRes.statusCode || 502;
+    res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    proxyRes.pipe(res);
+  });
+
+  proxyReq.on('timeout', () => {
+    proxyReq.destroy(new Error('Desktop Companion timeout.'));
+  });
+  proxyReq.on('error', () => {
+    if (!res.headersSent) {
+      sendJson(res, 503, { ok: false, error: 'NOVA Desktop Companion (127.0.0.1:47821) sedang tidak aktif.' });
+    }
+  });
+  if (bodyBuf && bodyBuf.length) proxyReq.write(bodyBuf);
+  proxyReq.end();
+}
+
 function createLocalWebServer({ port = PORT } = {}) {
   const server = http.createServer(async (req, res) => {
     try {
@@ -150,6 +231,13 @@ function createLocalWebServer({ port = PORT } = {}) {
         return;
       }
 
+      // Same-origin auto-authenticated local bridge to NOVA Desktop Companion (zero manual token paste!)
+      if (pathname.startsWith('/local-companion/')) {
+        const targetPath = pathname.slice('/local-companion'.length) + parsedUrl.search;
+        await proxyToLocalCompanion(req, res, targetPath, activePort);
+        return;
+      }
+
       // Local-first status endpoint (zero secrets returned)
       if (pathname === '/api/local-status') {
         const key = getApiKey(process.env);
@@ -160,6 +248,7 @@ function createLocalWebServer({ port = PORT } = {}) {
           geminiConfigured: Boolean(key && key !== '[SENSITIVE]'),
           redisConfigured: hasRedis(process.env),
           companionUrl: 'http://127.0.0.1:47821',
+          companionProxyPath: '/local-companion',
           ollamaUrl: 'http://127.0.0.1:11434',
           branch: 'feat/oss-openjarvis-openultron'
         });
