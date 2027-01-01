@@ -458,10 +458,21 @@
     }
 
     // 4. Open Allowlisted Local App
-    const appMatch = norm.match(/\bbuka\s+(?:aplikasi\s+)?(notepad|calculator|kalkulator|explorer|vscode|vs\s*code)\b/i);
+    const appMatch = norm.match(/\bbuka\s+(?:aplikasi\s+)?(notepad|calculator|kalkulator|explorer|file\s*explorer|vscode|vs\s*code|excel|microsoft\s*excel|word|microsoft\s*word|powerpoint|power\s*point|ppt|photoshop|adobe\s*photoshop|illustrator|adobe\s*illustrator|capcut|cap\s*cut|chrome|google\s*chrome|edge|paint|task\s*manager|taskmgr)\b/i);
     if (appMatch) {
-      const rawApp = appMatch[1].replace(/\s+/g, '');
-      const app = rawApp === 'kalkulator' ? 'calculator' : rawApp;
+      const rawApp = appMatch[1].toLowerCase().replace(/\s+/g, '');
+      const aliasMap = {
+        kalkulator: 'calculator',
+        fileexplorer: 'explorer',
+        microsoftexcel: 'excel',
+        microsoftword: 'word',
+        ppt: 'powerpoint',
+        adobephotoshop: 'photoshop',
+        adobeillustrator: 'illustrator',
+        googlechrome: 'chrome',
+        taskmanager: 'taskmgr'
+      };
+      const app = aliasMap[rawApp] || rawApp;
       pushStep({
         title: `Buka Aplikasi ${app}`,
         agentRole: 'executor',

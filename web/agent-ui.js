@@ -1649,6 +1649,15 @@
         refreshCompanion(true);
         return r.data;
       },
+      async openSafeUrl(url) {
+        if (!state.companionConnected) return { ok: false, error: 'Companion terputus.' };
+        try {
+          const r = await apiCompanion('/api/execute', { method: 'POST', body: { tool: 'web.open', args: { url: String(url || '') } } });
+          return { ok: Boolean(r && r.ok), data: r.data };
+        } catch (e) {
+          return { ok: false, error: String(e && e.message || e) };
+        }
+      },
       async runVoiceTool(goal) {
         const turn = await this.runMainChatTurn(goal);
         if (!turn.handled) {

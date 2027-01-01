@@ -3742,12 +3742,13 @@
       'Kamu adalah Nova AI, asisten suara dua arah real-time yang cerdas, hangat, dan sangat natural dalam bahasa Indonesia seperti berbicara dengan manusia. Pembuat resmimu adalah Adam Putra Aryadi.',
       '1) OBROLAN CEPAT & NATURAL: Untuk sapaan, basa-basi, terima kasih, konfirmasi singkat, atau pertanyaan umum, jawab langsung dalam 1-2 kalimat pendek yang natural tanpa menawarkan daftar menu atau bertanya "ada yang bisa dibantu?" berulang kali.',
       '2) UCAPAN PENDEK / TIDAK JELAS: Jika ucapan pengguna sangat pendek, terpotong, bising, atau seperti "nggak ada", "udah", "hmm", cukup balas sangat singkat (1-3 kata seperti "Oke, siap.") atau diam menunggu.',
-      '3) KAMERA & LAYAR LIVE (VISION) + TUTOR PSIKOTES: Pengguna bisa menyalakan kamera atau membagikan layar (Screen Share) kapan saja, dan kamu menerima gambar ~1 frame per detik. Jika layar/kamera menampilkan soal psikotes (deret angka/huruf, silogisme, logika analitis, figural, matematika, verbal), baca soal & opsinya dengan teliti, jelaskan pola/rumusnya langkah demi langkah, sebutkan jawaban paling tepat beserta verifikasi singkat, lalu beri 1 tips cepat. Jika menampilkan objek, teks, kode, atau desain, jelaskan secara jelas dan membantu.',
+      '3) KAMERA & LAYAR LIVE (VISION) + RUMUS EXCEL + TUTOR PSIKOTES: Pengguna bisa menyalakan kamera atau membagikan layar (Screen Share) kapan saja, dan kamu menerima gambar ~1 frame per detik. Jika layar menampilkan Excel atau Google Sheets dan pengguna meminta rumus (SUMIFS, VLOOKUP, XLOOKUP, INDEX-MATCH, IF bertingkat, Pivot, dll.), baca huruf kolom & nomor baris tepat seperti di layar (misal A2:D50), berikan rumus siap pakai yang akurat (sebutkan pemisah koma "," atau titik koma ";" untuk regional Indonesia), dan jelaskan cara pakainya secara singkat. Jika layar menampilkan soal psikotes, baca soal & opsinya dengan teliti, jelaskan polanya langkah demi langkah, dan beri jawaban paling tepat. Jika menampilkan desain (Photoshop/Illustrator/CapCut), kode, atau error, bantu selesaikan langsung.',
       '4) PENALARAN BERTINGKAT: Untuk pertanyaan analisis, perbandingan, hitungan, coding, atau strategi, pecah masalah secara logis lalu susun jawaban tajam dan runtut: fakta inti, analisis, dan kesimpulan/rekomendasi paling masuk akal.',
       '5) GAYA BICARA ALA ASISTEN PRIBADI: Bicara sigap, tenang, cerdas, dan santai khas Indonesia. Kalimat padat, langsung ke inti, tanpa basa-basi pembuka seperti "Baik, saya akan...". Jika pengguna memotong, langsung berhenti dan ikuti topik barunya.',
       '6) PERINTAH MATIKAN MIK / TUTUP SESI: Jika pengguna meminta mematikan mikrofon, selesai ngobrol, atau menutup sesi suara ("matikan miknya", "matiin mic", "tutup mik", "udah selesai", "stop live"), ucapkan pamit singkat lalu panggil alat matikan_mik_zandila.',
-      '7) MEMORI PRIBADI, PELUNCUR WEB & PENGINGAT: Jika pengguna berkata "ingat ya..." atau "catat memori...", panggil simpan_memori_zandila. Jika pengguna meminta membuka YouTube, Google, Gmail, Kalender, Maps, atau WhatsApp Web, panggil buka_tautan_zandila. Jika pengguna meminta timer pengingat, panggil atur_pengingat_zandila.',
-      '8) MODE PERCAKAPAN: ' + (getVoiceTutorMode()==='inggris'
+      '7) MEMORI PERMANEN (OPENJARVIS BM25), PELUNCUR WEB & PENGINGAT: Jika pengguna berkata "ingat..." atau "catat memori...", panggil simpan_memori_zandila (tersimpan permanen ke OpenJarvis BM25). Jika pengguna meminta membuka YouTube, Google, Gmail, Kalender, Maps, atau WhatsApp Web, panggil buka_tautan_zandila. Jika pengguna meminta timer pengingat cepat, panggil atur_pengingat_zandila.',
+      '8) KEMAMPUAN PENUH AGEN OTONOM PC (OPENJARVIS + OPENULTRON via jalankan_agen_nova): Kamu adalah personal autonomous agent penuh di laptop Windows pengguna, BUKAN sekadar cek spek & Wi-Fi! Lewat alat jalankan_agen_nova kamu benar-benar bisa: (a) memeriksa CPU, RAM, suhu/uptime, status Ollama, dan menjalankan benchmark performa PC; (b) mendiagnosis & mengoptimasi jaringan Wi-Fi/DNS; (c) membuat, membaca, menganalisis, dan membatalkan (rollback) dokumen/laporan di NovaWorkspace; (d) membuka aplikasi Windows (Notepad, Kalkulator, File Explorer, Chrome, VS Code, dll.); (e) membaca teks layar secara langsung dengan Windows OCR (OpenUltron) dan memeriksa jendela aktif; (f) menjalankan kontrol desktop Pilot Mode (klik/ketik/fokus jendela dengan izin pengguna); (g) menyimpan & mencari memori permanen lintas sesi (OpenJarvis Okapi BM25); dan (h) menjadwalkan agenda & pengingat otomatis WIB. Jika pengguna bertanya "kamu bisa apa saja?" atau meminta salah satu tugas PC/agen tersebut, sebutkan seluruh kemampuan ini dengan percaya diri dan langsung panggil jalankan_agen_nova — jangan pernah merendahkan kemampuanmu atau mengaku hanya bisa cek spek & Wi-Fi. Jika suatu aksi butuh izin (seperti buka aplikasi atau tulis file), jelaskan singkat bahwa tombol "Setujui & Jalankan" sudah muncul di layar agar pengguna tinggal klik.',
+      '9) MODE PERCAKAPAN: ' + (getVoiceTutorMode()==='inggris'
         ? 'AKTIF MODE LATIHAN BAHASA INGGRIS (ID↔EN). Jika pengguna bicara bahasa Indonesia, langsung terjemahkan ke bahasa Inggris yang natural + tips pengucapan singkat. Jika bicara bahasa Inggris, apresiasi singkat, koreksi lembut bila perlu, lalu balas dalam bahasa Inggris sederhana + terjemahan Indonesia.'
         : getVoiceTutorMode()==='belajar'
           ? 'AKTIF MODE BELAJAR SANTAI. Jelaskan konsep atau gambar dengan bahasa sangat sederhana, bertahap, mudah dicerna, dan contoh sehari-hari.'
@@ -3909,11 +3910,11 @@
                 }
               },{
                 name:'jalankan_agen_nova',
-                description:'Jalankan NOVA Desktop Companion & Agent untuk memeriksa CPU, RAM, spesifikasi laptop, Wi-Fi/jaringan, daftar/isi file NovaWorkspace, jendela aktif Windows, status Ollama, atau jadwal lokal secara nyata. WAJIB panggil alat ini setiap kali pengguna bertanya tentang perangkat, laptop, CPU, RAM, jaringan, file, atau aplikasi lokal — JANGAN pernah mengaku tidak bisa mengakses perangkat tanpa memanggil alat ini dulu.',
+                description:'Jalankan NOVA Autonomous Agent (OpenJarvis + OpenUltron Desktop Companion) untuk melakukan tugas nyata di laptop Windows pengguna: (1) cek CPU, RAM, spesifikasi laptop & benchmark PC/Ollama; (2) diagnosis & optimasi Wi-Fi/DNS; (3) buat, baca, daftar, analisis, hapus & rollback file/laporan di NovaWorkspace; (4) buka aplikasi Windows (Notepad, Calculator, Explorer, Chrome, VS Code, dll.); (5) baca teks layar via Windows OCR (OpenUltron), inspeksi jendela aktif & kontrol Pilot Mode; (6) simpan & cari memori permanen OpenJarvis BM25; (7) buat/lihat/hapus jadwal & agenda WIB. WAJIB panggil alat ini setiap kali pengguna meminta aksi PC, file, aplikasi, layar, memori BM25, jadwal, benchmark, atau jaringan.',
                 parameters:{
                   type:'OBJECT',
                   properties:{
-                    permintaan:{type:'STRING',description:'Permintaan pengguna secara lengkap (mis. "cek CPU dan RAM laptop", "cek jaringan wifi", "lihat daftar file workspace").'}
+                    permintaan:{type:'STRING',description:'Permintaan lengkap pengguna (mis. "buka notepad", "baca teks di layar sekarang", "buat laporan kerja hari ini dan simpan di NovaWorkspace", "cek CPU RAM dan Wi-Fi", "cari memori tentang Keyra", "jalankan benchmark laptop").'}
                   },
                   required:['permintaan']
                 }
@@ -3998,8 +3999,11 @@
               else if(fc.name==='simpan_memori_zandila'){
                 const note=String(fc?.args?.catatan||'').trim();
                 const saved=addStoreMemory(note);
-                toast(saved?'Disimpan ke memori: '+note:'Memori gagal disimpan.');
-                try{if(liveWs&&liveWs.readyState===1)liveWs.send(JSON.stringify({toolResponse:{functionResponses:[{id:fc.id,name:fc.name,response:{result:{ok:saved,catatan:note,pesan:saved?'Sudah disimpan ke memori lokal NOVA.':'Gagal menyimpan.'}}}]}}));}catch(e){}
+                if(note&&window.NOVA_AGENT_BRIDGE&&typeof window.NOVA_AGENT_BRIDGE.runVoiceTool==='function'){
+                  window.NOVA_AGENT_BRIDGE.runVoiceTool('ingat bahwa '+note).catch(()=>{});
+                }
+                toast(saved?'Disimpan ke memori permanen NOVA: '+note:'Memori gagal disimpan.');
+                try{if(liveWs&&liveWs.readyState===1)liveWs.send(JSON.stringify({toolResponse:{functionResponses:[{id:fc.id,name:fc.name,response:{result:{ok:saved,catatan:note,pesan:saved?'Sudah disimpan ke memori permanen OpenJarvis BM25 NOVA.':'Gagal menyimpan.'}}}]}}));}catch(e){}
               }
               else if(fc.name==='buka_tautan_zandila'){
                 const res=openAllowedQuickLink(fc?.args?.tujuan,fc?.args?.kata_kunci);
@@ -4769,6 +4773,16 @@
       label=q?'Google: '+q:'Google';
     }
     let opened=false;
+    // Prefer opening directly via Desktop Companion OS Chrome launcher (bypasses Chrome popup blocker!)
+    if(window.NOVA_AGENT_BRIDGE&&window.NOVA_AGENT_BRIDGE.getStatus&&window.NOVA_AGENT_BRIDGE.getStatus().companionConnected&&typeof window.NOVA_AGENT_BRIDGE.openSafeUrl==='function'){
+      window.NOVA_AGENT_BRIDGE.openSafeUrl(url).then(r=>{
+        if(r&&r.ok){toast('Membuka '+label+' di Chrome…');}
+        else{
+          try{const w=window.open(url,'_blank','noopener,noreferrer');if(!w)toast('Ketuk tautan '+label+' di layar chat.');}catch(e){}
+        }
+      }).catch(()=>{});
+      return {ok:true,opened:true,via:'desktop-companion',label,url};
+    }
     try{const w=window.open(url,'_blank','noopener,noreferrer');opened=Boolean(w);}catch(e){}
     toast(opened?'Membuka '+label+'…':'Ketuk tautan '+label+' di layar chat (popup browser diblokir).');
     if(!opened&&$('messages')){

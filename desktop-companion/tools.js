@@ -12,11 +12,105 @@ const { spawn } = require('child_process');
 const { runNetworkDiagnostics, runNetworkOptimize } = require('./network');
 const { inspectScreen, captureScreenshot, executePilotAction, formatPilotPreview, readScreenText } = require('./pilot');
 
+function findFirstExisting(paths) {
+  for (const p of paths) {
+    try { if (p && fs.existsSync(p)) return p; } catch (e) {}
+  }
+  return '';
+}
+
+function resolveWindowsAppCmd(appKey) {
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+
+  const direct = {
+    notepad: ['notepad.exe'],
+    calculator: ['calc.exe'],
+    explorer: ['explorer.exe'],
+    paint: ['mspaint.exe'],
+    taskmgr: ['taskmgr.exe'],
+    vscode: ['code']
+  };
+  if (direct[appKey]) return direct[appKey];
+
+  const candidates = {
+    chrome: [
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe')
+    ],
+    edge: [
+      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+    ],
+    excel: [
+      path.join(pf, 'Microsoft Office', 'root', 'Office16', 'EXCEL.EXE'),
+      path.join(pf86, 'Microsoft Office', 'root', 'Office16', 'EXCEL.EXE'),
+      path.join(pf, 'Microsoft Office', 'Office16', 'EXCEL.EXE'),
+      path.join(pf86, 'Microsoft Office', 'Office16', 'EXCEL.EXE')
+    ],
+    word: [
+      path.join(pf, 'Microsoft Office', 'root', 'Office16', 'WINWORD.EXE'),
+      path.join(pf86, 'Microsoft Office', 'root', 'Office16', 'WINWORD.EXE')
+    ],
+    powerpoint: [
+      path.join(pf, 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE'),
+      path.join(pf86, 'Microsoft Office', 'root', 'Office16', 'POWERPNT.EXE')
+    ],
+    photoshop: [
+      ...['2026', '2025', '2024', '2023', '2022', '2021', '2020', 'CC 2019', 'CC 2018', 'CC 2017'].map(v =>
+        path.join(pf, 'Adobe', `Adobe Photoshop ${v}`, 'Photoshop.exe')
+      )
+    ],
+    illustrator: [
+      ...['2026', '2025', '2024', '2023', '2022', '2021', '2020', 'CC 2019', 'CC 2018', 'CC 2017'].map(v =>
+        path.join(pf, 'Adobe', `Adobe Illustrator ${v}`, 'Support Files', 'Contents', 'Windows', 'Illustrator.exe')
+      )
+    ],
+    capcut: [
+      path.join(localApp, 'CapCut', 'Apps', 'CapCut.exe'),
+      path.join(pf, 'CapCut', 'CapCut.exe')
+    ]
+  };
+  const found = findFirstExisting(candidates[appKey] || []);
+  return found ? [found] : null;
+}
+
+const ALLOWED_WEB_HOSTS = new Set([
+  'www.youtube.com', 'youtube.com', 'youtu.be',
+  'www.google.com', 'google.com',
+  'mail.google.com', 'calendar.google.com', 'maps.google.com',
+  'drive.google.com', 'docs.google.com', 'sheets.google.com',
+  'web.whatsapp.com', 'github.com', 'www.canva.com', 'canva.com',
+  'www.figma.com', 'figma.com', 'open.spotify.com'
+]);
+
+function validateSafeWebUrl(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch (e) { throw new Error('URL tidak valid.'); }
+  if (u.protocol !== 'https:') throw new Error('Hanya tautan HTTPS aman yang diizinkan.');
+  if (!ALLOWED_WEB_HOSTS.has(u.hostname.toLowerCase())) {
+    throw new Error(`Domain "${u.hostname}" tidak termasuk daftar situs aman NOVA.`);
+  }
+  return u.toString();
+}
+
 const SAFE_APPS = Object.freeze({
-  notepad: { win32: ['notepad.exe'], darwin: ['open', '-a', 'TextEdit'], linux: ['gedit'] },
-  calculator: { win32: ['calc.exe'], darwin: ['open', '-a', 'Calculator'], linux: ['gnome-calculator'] },
-  explorer: { win32: ['explorer.exe'], darwin: ['open', '.'], linux: ['xdg-open', '.'] },
-  vscode: { win32: ['code'], darwin: ['code'], linux: ['code'] }
+  notepad: { win32: ['notepad.exe'], darwin: ['open', '-a', 'TextEdit'], linux: ['gedit'], img: 'notepad.exe' },
+  calculator: { win32: ['calc.exe'], darwin: ['open', '-a', 'Calculator'], linux: ['gnome-calculator'], img: 'CalculatorApp.exe' },
+  explorer: { win32: ['explorer.exe'], darwin: ['open', '.'], linux: ['xdg-open', '.'], img: 'explorer.exe' },
+  paint: { win32: ['mspaint.exe'], img: 'mspaint.exe' },
+  taskmgr: { win32: ['taskmgr.exe'], img: 'Taskmgr.exe' },
+  vscode: { win32: ['code'], darwin: ['code'], linux: ['code'], img: 'Code.exe' },
+  chrome: { win32: ['chrome'], darwin: ['open', '-a', 'Google Chrome'], img: 'chrome.exe' },
+  edge: { win32: ['msedge'], img: 'msedge.exe' },
+  excel: { win32: ['excel'], darwin: ['open', '-a', 'Microsoft Excel'], img: 'EXCEL.EXE' },
+  word: { win32: ['winword'], darwin: ['open', '-a', 'Microsoft Word'], img: 'WINWORD.EXE' },
+  powerpoint: { win32: ['powerpnt'], darwin: ['open', '-a', 'Microsoft PowerPoint'], img: 'POWERPNT.EXE' },
+  photoshop: { win32: ['photoshop'], darwin: ['open', '-a', 'Adobe Photoshop'], img: 'Photoshop.exe' },
+  illustrator: { win32: ['illustrator'], darwin: ['open', '-a', 'Adobe Illustrator'], img: 'Illustrator.exe' },
+  capcut: { win32: ['capcut'], darwin: ['open', '-a', 'CapCut'], img: 'CapCut.exe' }
 });
 
 async function probeOllama(ollamaUrl = 'http://127.0.0.1:11434', fetchImpl = fetch) {
@@ -217,6 +311,23 @@ function buildPreview(tool, args = {}, security) {
       const target = security.resolveSafePath(args.path);
       return `Menghapus file "${target}". Backup rollback otomatis akan disimpan sebelum dihapus.`;
     }
+    case 'web.open': {
+      const safeUrl = validateSafeWebUrl(args.url);
+      const plat = os.platform();
+      let launched = false;
+      if (plat === 'win32') {
+        const chromeCmd = resolveWindowsAppCmd('chrome') || resolveWindowsAppCmd('edge');
+        if (chromeCmd && chromeCmd[0]) {
+          const child = spawn(chromeCmd[0], [safeUrl], { detached: true, stdio: 'ignore' });
+          child.unref();
+          launched = true;
+        }
+      }
+      if (!launched) throw new Error('Browser Chrome/Edge tidak ditemukan di Windows.');
+      security.logAudit({ action: 'web.open', tool, status: 'ok', detail: 'Membuka situs aman di browser: ' + safeUrl });
+      return { ok: true, tool, ms: Date.now() - t0, data: { url: safeUrl, launched: true }, output: `Berhasil membuka ${safeUrl} di browser Windows.` };
+    }
+
     case 'apps.open': {
       const app = String(args.app || '').toLowerCase();
       return `Membuka aplikasi lokal "${app}"${args.target ? (' dengan target ' + String(args.target).slice(0, 80)) : ''}.`;
@@ -426,6 +537,23 @@ async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl 
       };
     }
 
+    case 'web.open': {
+      const safeUrl = validateSafeWebUrl(args.url);
+      const plat = os.platform();
+      let launched = false;
+      if (plat === 'win32') {
+        const chromeCmd = resolveWindowsAppCmd('chrome') || resolveWindowsAppCmd('edge');
+        if (chromeCmd && chromeCmd[0]) {
+          const child = spawn(chromeCmd[0], [safeUrl], { detached: true, stdio: 'ignore' });
+          child.unref();
+          launched = true;
+        }
+      }
+      if (!launched) throw new Error('Browser Chrome/Edge tidak ditemukan di Windows.');
+      security.logAudit({ action: 'web.open', tool, status: 'ok', detail: 'Membuka situs aman di browser: ' + safeUrl });
+      return { ok: true, tool, ms: Date.now() - t0, data: { url: safeUrl, launched: true }, output: `Berhasil membuka ${safeUrl} di browser Windows.` };
+    }
+
     case 'apps.open': {
       const appKey = String(args.app || '').toLowerCase().trim();
       const plat = os.platform();
@@ -441,23 +569,25 @@ async function executeLocalTool(tool, args = {}, security, scheduler, fetchImpl 
       }
       const spec = SAFE_APPS[appKey];
       if (!spec || !spec[plat]) {
-        throw new Error('Aplikasi tidak ada di daftar izin aman (diizinkan: notepad, calculator, explorer, vscode, browser).');
+        throw new Error('Aplikasi tidak ada di daftar izin aman (diizinkan: ' + Object.keys(SAFE_APPS).join(', ') + ').');
       }
-      const cmd = spec[plat];
+      const cmd = plat === 'win32' ? resolveWindowsAppCmd(appKey) : spec[plat];
+      if (!cmd || !cmd.length) {
+        throw new Error(`Aplikasi "${appKey}" belum ditemukan terpasang di perangkat Windows ini.`);
+      }
       const child = spawn(cmd[0], cmd.slice(1), { detached: true, stdio: 'ignore' });
       let spawnErr = null;
       child.on('error', (e) => { spawnErr = e; });
       const pid = child.pid || null;
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 450));
       if (spawnErr) throw new Error(`Gagal membuka aplikasi "${appKey}": ${spawnErr.message}`);
       let processAlive = false;
       if (pid) {
         try { process.kill(pid, 0); processAlive = true; } catch (e) { processAlive = false; }
       }
-      // On Windows UWP/launcher apps (calc.exe / code), verify via image name if direct wrapper exited cleanly
+      // On Windows UWP/launcher apps (calc.exe / code / office / adobe), verify via image name if direct wrapper exited cleanly
       if (!processAlive && plat === 'win32') {
-        const imgMap = { notepad: 'notepad.exe', calculator: 'CalculatorApp.exe', explorer: 'explorer.exe', vscode: 'Code.exe' };
-        const img = imgMap[appKey];
+        const img = spec.img || '';
         if (img) {
           try {
             const { execFileSync } = require('child_process');
