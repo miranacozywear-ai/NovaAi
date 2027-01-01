@@ -26,7 +26,7 @@ const SAFE_KEYS = Object.freeze({
   PGDN: '{PGDN}'
 });
 
-const ALLOWED_KINDS = new Set(['focus_window', 'open_url', 'type_text', 'press_key', 'mouse_click']);
+const ALLOWED_KINDS = new Set(['focus_window', 'open_url', 'type_text', 'press_key', 'mouse_click', 'mouse_move', 'mouse_drag']);
 
 const BLOCKED_TARGET_PROCESSES = new Set([
   'powershell', 'pwsh', 'cmd', 'regedit', 'taskmgr', 'mmc',
@@ -106,7 +106,30 @@ function normalizePilotAction(args = {}) {
     };
   }
 
-  // Simultaneous PID + targetWindowTitle validation is MANDATORY for keyboard input actions!
+  if (kind === 'mouse_move') {
+    const x = Number(src.x);
+    const y = Number(src.y);
+    const steps = Math.max(1, Math.min(40, Number(src.steps) || 16));
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x > 7680 || y > 4320) {
+      throw new Error('Keamanan NOVA Pilot: koordinat mouse_move (x, y) harus integer valid di dalam batas layar.');
+    }
+    return { kind, x, y, steps, targetWindowTitle, expectedPid, expectedProcessName };
+  }
+
+  if (kind === 'mouse_drag') {
+    const fromX = Number(src.fromX);
+    const fromY = Number(src.fromY);
+    const toX = Number(src.toX);
+    const toY = Number(src.toY);
+    const steps = Math.max(4, Math.min(50, Number(src.steps) || 20));
+    const validCoord = (n, max) => Number.isInteger(n) && n >= 0 && n <= max;
+    if (!validCoord(fromX, 7680) || !validCoord(fromY, 4320) || !validCoord(toX, 7680) || !validCoord(toY, 4320)) {
+      throw new Error('Keamanan NOVA Pilot: koordinat mouse_drag (fromX, fromY, toX, toY) harus integer valid di dalam batas layar.');
+    }
+    return { kind, fromX, fromY, toX, toY, steps, targetWindowTitle, expectedPid, expectedProcessName };
+  }
+
+  // Simultaneous PID + targetWindowTitle validation is MANDATORY for keyboard/click actions!
   if (!targetWindowTitle || !expectedPid) {
     throw new Error('Keamanan NOVA Pilot: expectedPid (PID proses > 0) DAN targetWindowTitle wajib ditentukan secara bersamaan sebelum mengetik atau menekan tombol.');
   }
@@ -192,6 +215,12 @@ function formatPilotPreview(args = {}) {
   }
   if (norm.kind === 'mouse_click') {
     return `NOVA Pilot [mouse_click]: klik ${norm.button} pada koordinat (${norm.x}, ${norm.y}) di ${targetParts.join(' & ')}. Verifikasi ganda PID + judul window + proses aman dilakukan sebelum dan tepat saat eksekusi.`;
+  }
+  if (norm.kind === 'mouse_move') {
+    return `NOVA Pilot [mouse_move]: menggeser kursor mouse secara mulus (${norm.steps} langkah) ke koordinat (${norm.x}, ${norm.y}) dengan verifikasi batas layar DPI & proses aman.`;
+  }
+  if (norm.kind === 'mouse_drag') {
+    return `NOVA Pilot [mouse_drag]: menyeret (drag) mouse dari (${norm.fromX}, ${norm.fromY}) ke (${norm.toX}, ${norm.toY}) (${norm.steps} langkah) dengan verifikasi batas layar DPI & proses aman.`;
   }
   return `NOVA Pilot [${norm.kind}]`;
 }
@@ -529,6 +558,71 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
         verifiedPreExec: true,
         verifiedAtExecution: true
       }
+    };
+  }
+
+  if (norm.kind === 'mouse_move') {
+    const blockedArr = [...BLOCKED_TARGET_PROCESSES].map(p => `'${p}'`).join(',');
+    const ps = [
+      "Add-Type -AssemblyName System.Windows.Forms;",
+      "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class NovaMove { [StructLayout(LayoutKind.Sequential)] public struct PT { public int X; public int Y; } [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out PT pt); [DllImport(\"user32.dll\")] public static extern IntPtr WindowFromPoint(PT pt); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); }' -ErrorAction SilentlyContinue;",
+      "$dpi = $false; try { $dpi = [NovaMove]::SetProcessDPIAware() } catch {};",
+      "$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen;",
+      `if (${norm.x} -lt $vs.Left -or ${norm.x} -ge ($vs.Left + $vs.Width) -or ${norm.y} -lt $vs.Top -or ${norm.y} -ge ($vs.Top + $vs.Height)) { Write-Error 'Koordinat di luar layar virtual'; exit 11 };`,
+      "$ptT = New-Object NovaMove+PT; $ptT.X = " + norm.x + "; $ptT.Y = " + norm.y + ";",
+      "$hPt = [NovaMove]::WindowFromPoint($ptT); [uint32]$pPt = 0; [void][NovaMove]::GetWindowThreadProcessId($hPt, [ref]$pPt);",
+      "$procPt = Get-Process -Id $pPt -ErrorAction SilentlyContinue; $pName = if($procPt){ $procPt.ProcessName.ToLower() } else { '' };",
+      `if (@(${blockedArr}) -contains $pName) { Write-Error ('Proses target diblokir keamanan: ' + $pName); exit 12 };`,
+      "$cur = New-Object NovaMove+PT; [void][NovaMove]::GetCursorPos([ref]$cur);",
+      `$steps = ${norm.steps};`,
+      `for ($i = 1; $i -le $steps; $i++) { $nx = [int][Math]::Round($cur.X + (${norm.x} - $cur.X) * ($i / $steps)); $ny = [int][Math]::Round($cur.Y + (${norm.y} - $cur.Y) * ($i / $steps)); [void][NovaMove]::SetCursorPos($nx, $ny); Start-Sleep -Milliseconds 12 };`,
+      "$end = New-Object NovaMove+PT; [void][NovaMove]::GetCursorPos([ref]$end);",
+      "@{ verifiedAtExecution = $true; cursorMoved = $true; actualX = [int]$end.X; actualY = [int]$end.Y; pointPid = [int]$pPt; pointProcess = $pName; dpiAware = [bool]$dpi } | ConvertTo-Json -Compress"
+    ].join(' ');
+    const rawExec = await execPsFn(ps, { timeout: 7000, signal, registerChild });
+    let proof = null;
+    try { proof = JSON.parse(String(rawExec || '').trim()); } catch (e) {}
+    if (!proof || proof.verifiedAtExecution !== true || proof.cursorMoved !== true) {
+      throw new Error('FAIL_CLOSED [mouse_move]: bukti perpindahan kursor tidak valid.');
+    }
+    if (Math.abs(Number(proof.actualX) - norm.x) > 2 || Math.abs(Number(proof.actualY) - norm.y) > 2) {
+      throw new Error(`FAIL_CLOSED [mouse_move]: posisi kursor akhir (${proof.actualX},${proof.actualY}) melenceng dari (${norm.x},${norm.y}).`);
+    }
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Kursor mouse berhasil digeser mulus ke (${proof.actualX}, ${proof.actualY}) di atas jendela ${proof.pointProcess || 'desktop'} (PID ${proof.pointPid}, DPI-aware=${Boolean(proof.dpiAware)}).`,
+      data: { kind: 'mouse_move', x: proof.actualX, y: proof.actualY, pointPid: proof.pointPid, pointProcess: proof.pointProcess, dpiAware: Boolean(proof.dpiAware), verifiedAtExecution: true }
+    };
+  }
+
+  if (norm.kind === 'mouse_drag') {
+    const blockedArr = [...BLOCKED_TARGET_PROCESSES].map(p => `'${p}'`).join(',');
+    const ps = [
+      "Add-Type -AssemblyName System.Windows.Forms;",
+      "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class NovaDrag { [StructLayout(LayoutKind.Sequential)] public struct PT { public int X; public int Y; } [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out PT pt); [DllImport(\"user32.dll\")] public static extern IntPtr WindowFromPoint(PT pt); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo); }' -ErrorAction SilentlyContinue;",
+      "$dpi = $false; try { $dpi = [NovaDrag]::SetProcessDPIAware() } catch {};",
+      "$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen;",
+      `foreach ($c in @(@(${norm.fromX},${norm.fromY}), @(${norm.toX},${norm.toY}))) { if ($c[0] -lt $vs.Left -or $c[0] -ge ($vs.Left + $vs.Width) -or $c[1] -lt $vs.Top -or $c[1] -ge ($vs.Top + $vs.Height)) { Write-Error 'Koordinat drag di luar layar'; exit 11 }; $pt = New-Object NovaDrag+PT; $pt.X = $c[0]; $pt.Y = $c[1]; $h = [NovaDrag]::WindowFromPoint($pt); [uint32]$p = 0; [void][NovaDrag]::GetWindowThreadProcessId($h, [ref]$p); $pr = Get-Process -Id $p -ErrorAction SilentlyContinue; $pn = if($pr){ $pr.ProcessName.ToLower() } else { '' }; if (@(${blockedArr}) -contains $pn) { Write-Error ('Proses target drag diblokir: ' + $pn); exit 12 } };`,
+      `[void][NovaDrag]::SetCursorPos(${norm.fromX}, ${norm.fromY}); Start-Sleep -Milliseconds 40;`,
+      "[NovaDrag]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30;",
+      `$steps = ${norm.steps};`,
+      `for ($i = 1; $i -le $steps; $i++) { $nx = [int][Math]::Round(${norm.fromX} + (${norm.toX} - ${norm.fromX}) * ($i / $steps)); $ny = [int][Math]::Round(${norm.fromY} + (${norm.toY} - ${norm.fromY}) * ($i / $steps)); [void][NovaDrag]::SetCursorPos($nx, $ny); Start-Sleep -Milliseconds 14 };`,
+      "Start-Sleep -Milliseconds 30; [NovaDrag]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero);",
+      "$end = New-Object NovaDrag+PT; [void][NovaDrag]::GetCursorPos([ref]$end);",
+      "@{ verifiedAtExecution = $true; cursorMoved = $true; actualX = [int]$end.X; actualY = [int]$end.Y; dpiAware = [bool]$dpi } | ConvertTo-Json -Compress"
+    ].join(' ');
+    const rawExec = await execPsFn(ps, { timeout: 8000, signal, registerChild });
+    let proof = null;
+    try { proof = JSON.parse(String(rawExec || '').trim()); } catch (e) {}
+    if (!proof || proof.verifiedAtExecution !== true || proof.cursorMoved !== true) {
+      throw new Error('FAIL_CLOSED [mouse_drag]: bukti drag mouse tidak valid.');
+    }
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Mouse berhasil di-drag mulus dari (${norm.fromX}, ${norm.fromY}) ke (${proof.actualX}, ${proof.actualY}) (DPI-aware=${Boolean(proof.dpiAware)}).`,
+      data: { kind: 'mouse_drag', fromX: norm.fromX, fromY: norm.fromY, toX: proof.actualX, toY: proof.actualY, dpiAware: Boolean(proof.dpiAware), verifiedAtExecution: true }
     };
   }
 

@@ -484,12 +484,111 @@
       });
     }
 
-    // 5. NOVA Pilot (Keyboard Type, Key Press, Focus Window, WinRT OCR, Screenshot, Inspect Screen)
+    // 5. NOVA Pilot (Autonomous Mouse Move/Drag/OCR Click, Keyboard Type, Key Press, Focus Window, WinRT OCR, Screenshot)
+    const dragCoordMatch = q.match(/(?:drag|seret|geser)\s+(?:mouse|kursor)?\s*dari\s+(\d{1,4})[\s,x]+(\d{1,4})\s+ke\s+(\d{1,4})[\s,x]+(\d{1,4})/i);
+    const moveCoordMatch = q.match(/(?:geser|gerakkan|pindahkan|arahkan)\s+(?:mouse|kursor|pointer)\s+(?:ke\s+)?(?:koordinat\s+)?(\d{1,4})[\s,x]+(\d{1,4})/i);
+    const moveOcrMatch = q.match(/(?:geser|gerakkan|pindahkan|arahkan)\s+(?:mouse|kursor|pointer)\s+(?:ke\s+)?(?:tulisan|teks|tombol|menu|ikon)\s+["'`]?([^"'`\r\n]{2,60})["'`]?/i);
+    const clickCoordMatch = q.match(/klik(?:\s+(kanan|kiri))?\s+(?:di\s+|pada\s+)?(?:koordinat\s+)?(\d{1,4})[\s,x]+(\d{1,4})/i);
+    const clickOcrMatch = q.match(/klik(?:\s+(kanan|kiri))?\s+(?:tulisan|teks|tombol|menu|ikon)\s+["'`]?([^"'`\r\n]{2,60})["'`]?/i);
     const typeMatch = q.match(/^(?:tolong\s+|coba\s+)?(?:ketik(?:kan)?|tulis(?:kan)?)\s+["'`]?(.+?)["'`]?(?:\s+(?:di|ke|pada)\s+(?:aplikasi\s+|jendela\s+)?(notepad|excel|word|powerpoint|chrome|edge|vscode|vs\s*code|paint|photoshop|illustrator|capcut|whatsapp))?\s*$/i);
     const pressMatch = q.match(/^(?:tolong\s+|coba\s+)?tekan\s+(?:tombol\s+)?(enter|tab|esc|escape|space|spasi|backspace|delete|up|down|left|right)(?:\s+(?:di|ke|pada)\s+(?:aplikasi\s+|jendela\s+)?(notepad|excel|word|chrome|edge|vscode|paint))?\s*$/i);
     const focusMatch = q.match(/^(?:tolong\s+|coba\s+)?(?:fokus(?:kan)?|pindah)\s+(?:ke\s+)?(?:jendela\s+|window\s+|aplikasi\s+)?(notepad|excel|word|powerpoint|chrome|edge|vscode|vs\s*code|photoshop|illustrator|capcut|explorer)\s*$/i);
 
-    if (typeMatch && !/\b(?:file|dokumen|laporan|catatan|novaworkspace|\.md|\.txt|\.csv)\b/i.test(norm)) {
+    if (dragCoordMatch) {
+      const fromX = Number(dragCoordMatch[1]);
+      const fromY = Number(dragCoordMatch[2]);
+      const toX = Number(dragCoordMatch[3]);
+      const toY = Number(dragCoordMatch[4]);
+      pushStep({
+        title: `Drag Mouse (${fromX},${fromY}) → (${toX},${toY})`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'mouse_drag', fromX, fromY, toX, toY, steps: 20 },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan menyeret (drag) mouse secara mulus dari (${fromX}, ${fromY}) ke (${toX}, ${toY}) (wajib persetujuan).`
+      });
+    } else if (moveCoordMatch) {
+      const x = Number(moveCoordMatch[1]);
+      const y = Number(moveCoordMatch[2]);
+      pushStep({
+        title: `Geser Mouse ke (${x}, ${y})`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'mouse_move', x, y, steps: 16 },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan menggeser kursor mouse secara mulus ke koordinat (${x}, ${y}) (wajib persetujuan).`
+      });
+    } else if (moveOcrMatch) {
+      const ocrText = moveOcrMatch[1].replace(/\s+di\s+layar$/i, '').trim();
+      pushStep({
+        title: `Cari Posisi "${ocrText}" di Layar (WinRT OCR)`,
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'pilot.readScreenText',
+        args: {},
+        preview: `Membaca layar via OpenUltron WinRT OCR untuk menemukan koordinat persis "${ocrText}".`
+      });
+      pushStep({
+        title: `Geser Mouse ke "${ocrText}" (NOVA Pilot)`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'mouse_move', ocrTargetText: ocrText, steps: 16 },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan menggeser mouse secara mulus ke "${ocrText}" berdasarkan hasil OCR layar.`
+      });
+    } else if (clickCoordMatch) {
+      const button = String(clickCoordMatch[1] || 'kiri').toLowerCase() === 'kanan' ? 'right' : 'left';
+      const x = Number(clickCoordMatch[2]);
+      const y = Number(clickCoordMatch[3]);
+      pushStep({
+        title: 'Inspeksi Jendela Aktif Windows (NOVA Pilot)',
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'pilot.inspectScreen',
+        args: {},
+        preview: 'Memeriksa jendela target sebelum mengklik koordinat.'
+      });
+      pushStep({
+        title: `Klik ${button === 'right' ? 'Kanan' : 'Kiri'} di (${x}, ${y})`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'mouse_click', x, y, button },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan melakukan klik ${button} di koordinat (${x}, ${y}) (wajib persetujuan).`
+      });
+    } else if (clickOcrMatch) {
+      const button = String(clickOcrMatch[1] || 'kiri').toLowerCase() === 'kanan' ? 'right' : 'left';
+      const ocrText = clickOcrMatch[2].replace(/\s+di\s+layar$/i, '').trim();
+      pushStep({
+        title: `Cari Tombol/Teks "${ocrText}" di Layar (WinRT OCR)`,
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'pilot.readScreenText',
+        args: {},
+        preview: `Membaca layar via OpenUltron WinRT OCR untuk menemukan posisi persis "${ocrText}".`
+      });
+      pushStep({
+        title: 'Inspeksi Jendela Aktif Windows (NOVA Pilot)',
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'pilot.inspectScreen',
+        args: {},
+        preview: 'Memverifikasi PID & judul jendela target sebelum klik.'
+      });
+      pushStep({
+        title: `Klik "${ocrText}" di Layar (NOVA Pilot)`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'mouse_click', ocrTargetText: ocrText, button },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan menggeser & mengklik "${ocrText}" sesuai posisi OCR layar (wajib persetujuan).`
+      });
+    } else if (typeMatch && !/\b(?:file|dokumen|laporan|catatan|novaworkspace|\.md|\.txt|\.csv)\b/i.test(norm)) {
       const textToType = typeMatch[1].trim();
       const targetHint = String(typeMatch[2] || '').trim().toLowerCase();
       pushStep({

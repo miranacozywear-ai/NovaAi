@@ -1591,7 +1591,37 @@
             step.preview = `Menyimpan dokumen "${step.args.path}" (${(content || '').length} karakter) ke NovaWorkspace. Cuplikan: "${snippet}${content.length > 180 ? '…' : ''}"`;
           }
 
-          if (step.tool === 'pilot.action' && step.args && (!step.args.expectedPid || !step.args.targetWindowTitle)) {
+          if (step.tool === 'pilot.action' && step.args && step.args.ocrTargetText) {
+            const ocrEv = evidence.find(e => e.ok && e.tool === 'pilot.readScreenText');
+            const words = Array.isArray(ocrEv?.data?.words) ? ocrEv.data.words : [];
+            const needle = String(step.args.ocrTargetText || '').toLowerCase().trim();
+            const needleParts = needle.split(/\s+/).filter(Boolean);
+            let matchWord = words.find(w => String(w.text || '').toLowerCase().trim() === needle)
+              || words.find(w => String(w.text || '').toLowerCase().includes(needle))
+              || (needleParts.length > 1 ? words.find(w => needleParts.every(p => String(w.text || '').toLowerCase().includes(p))) : null)
+              || (needleParts.length ? words.find(w => String(w.text || '').toLowerCase() === needleParts[0]) : null);
+            if (!matchWord) {
+              evidence.push({
+                stepId: step.id,
+                title: step.title,
+                tool: step.tool,
+                agentRole: 'executor',
+                ok: false,
+                error: `Teks "${step.args.ocrTargetText}" tidak terlihat di layar saat ini (hasil OCR: ${words.length} kata). Pastikan jendela target tampak di layar lalu coba lagi.`
+              });
+              continue;
+            }
+            const cx = Math.max(0, Math.round(Number(matchWord.x || 0) + Number(matchWord.w || 0) / 2));
+            const cy = Math.max(0, Math.round(Number(matchWord.y || 0) + Number(matchWord.h || 0) / 2));
+            const foundLbl = String(matchWord.text || step.args.ocrTargetText);
+            step.args = { ...step.args, x: cx, y: cy };
+            delete step.args.ocrTargetText;
+            step.preview = step.args.kind === 'mouse_move'
+              ? `Menggeser kursor mouse secara mulus ke "${foundLbl}" di koordinat (${cx}, ${cy}).`
+              : `Menggeser & mengklik (${step.args.button || 'left'}) "${foundLbl}" di koordinat (${cx}, ${cy}).`;
+          }
+
+          if (step.tool === 'pilot.action' && step.args && step.args.kind !== 'mouse_move' && step.args.kind !== 'mouse_drag' && (!step.args.expectedPid || !step.args.targetWindowTitle)) {
             const inspEv = evidence.find(e => e.ok && e.tool === 'pilot.inspectScreen');
             const wins = Array.isArray(inspEv?.data?.windows) ? inspEv.data.windows : (Array.isArray(inspEv?.data) ? inspEv.data : []);
             const hint = String(step.args.targetHint || '').toLowerCase().trim();
