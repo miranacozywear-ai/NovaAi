@@ -2,7 +2,7 @@
 
 **Tanggal Laporan:** 1 Januari 2027 (WIB / UTC+7)  
 **Repository:** `https://github.com/miranacozywear-ai/NovaAi`  
-**Branch Aktif:** `feat/oss-openjarvis-openultron` (lokal, belum di-push, belum merge ke `main`, belum deploy Vercel)  
+**Branch Aktif:** `feat/oss-openjarvis-openultron` (di-push ke GitHub untuk audit independen; belum merge ke `main`, belum deploy Vercel)  
 **Checkpoint Sebelum Sprint:** Tag `checkpoint-pre-stabilization-sprint` (commit `ee35c19`)  
 **Commit Terbaru Sprint Stabilisasi:** `3080157`  
 **Branch Production (`main`):** Tidak diubah (`8fccbbc` · `https://novaai-web-omega.vercel.app`)  
@@ -147,4 +147,16 @@ Seluruh skenario berikut dijalankan langsung pada Windows laptop pemilik (`http:
 - **NOVA Local Web + API Server:** Aktif di `http://127.0.0.1:3000` (dengan proteksi CSRF double-submit + auto-connect tanpa token).
 - **NOVA Desktop Companion + `NovaNativeWorker.exe`:** Aktif di `http://127.0.0.1:47821` (Pilot Mode siap, Global `Esc` 2x aktif, status normal/tidak halted).
 - **Ollama Lokal:** Aktif di `http://127.0.0.1:11434` (`qwen2.5:1.5b`).
-- **Git Status:** Commit lokal `3080157` di branch `feat/oss-openjarvis-openultron` (belum di-push, `main` tidak diubah, belum deploy Vercel).
+- **Git Status:** Branch `feat/oss-openjarvis-openultron` (kode `3080157` + laporan finalisasi) di-push ke `origin/feat/oss-openjarvis-openultron` untuk audit independen. Branch `main` (`8fccbbc`) tidak diubah dan tidak ada deployment Vercel yang dijalankan.
+
+---
+
+## 8. Hasil Secret Scan (Repository & Riwayat Git)
+
+Pemindaian dilakukan terhadap seluruh file terlacak (`git ls-files` + `git grep`) dan seluruh riwayat commit branch pengembangan (`git log main..HEAD`) untuk pola kunci API Gemini (`AIza...`, `AQ....`), token Upstash Redis (`gQ...`), passcode pemilik, session secret, token pairing Companion (`nova_...`), dan private key:
+
+- **File sensitif terlacak di Git:** Hanya `web/.env.example` (template kosong tanpa rahasia). `web/.env.local` dan `~/.nova-companion/token.secret` tidak terlacak di Git.
+- **Temuan secret pada file terlacak (`TRACKED_SECRET_HITS`):** `0`
+- **Temuan secret pada riwayat commit `main..HEAD` (`HISTORY_SECRET_HITS`):** `0`
+- **Status Secret Scan:** **PASS (BERSIH — aman di-push ke branch pengembangan GitHub)**
+
