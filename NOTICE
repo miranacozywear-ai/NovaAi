@@ -32,6 +32,8 @@ Derivative work based on OpenJarvis, licensed under the Apache License, Version 
 
 Integrated / Adapted Modules:
 - desktop-companion/ocr.ps1                (directly vendored from ultron/server/ocr.ps1)
+- desktop-companion/oss/uia-elements.ps1 & desktop-companion/oss/ultron-desktop.js (ported from ultron/server/desktop_control.py — Windows UI Automation tree, curved mouse glide, Unicode typing, OWASP LLM06 safety classifier)
+- desktop-companion/oss/ultron-pilot.js & web/api/agent.js (action: pilotStep) (ported from ultron/server/pilot_mode.py — autonomous multi-step LLM Pilot loop & mouse-move stop switch; idea credit: Freefall, MIT)
 - desktop-companion/pilot.js               (extended with WinRT OCR screen reading from ultron/server/screen_text.py)
 - desktop-companion/Start-NOVA-App.cmd     (adapted from Start Ultron.cmd & ultron/launcher.py)
 - desktop-companion/Install-NOVA-Service.ps1 (Windows background startup service & Desktop App shortcut)

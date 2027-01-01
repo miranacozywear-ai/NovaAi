@@ -458,7 +458,35 @@
     }
 
     // 4. Open Allowlisted Local App
-    const appMatch = norm.match(/\bbuka\s+(?:aplikasi\s+)?(notepad|calculator|kalkulator|explorer|file\s*explorer|vscode|vs\s*code|excel|microsoft\s*excel|word|microsoft\s*word|powerpoint|power\s*point|ppt|photoshop|adobe\s*photoshop|illustrator|adobe\s*illustrator|capcut|cap\s*cut|chrome|google\s*chrome|edge|paint|task\s*manager|taskmgr)\b/i);
+    // 4. OpenUltron Autonomous Multi-Step Pilot Loop (takes priority over single-step apps.open on multi-step commands!)
+    const explicitPilotRe = /^(?:pilot|mode\s+pilot|ultron)\s*[:,-]?\s*(.+)$/i;
+    const multiStepDesktopRe = /\b(?:buka\s+(?:chrome|google\s+chrome|edge|notepad|kalkulator|calculator|excel|word|explorer|photoshop|illustrator|capcut|vscode|youtube)\s+(?:lalu|terus|dan|kemudian|trus)\s+.+|scroll\s+(?:ke\s+)?(?:bawah|atas|down|up)|buka\s+tab\s+baru|tutup\s+tab|tekan\s+(?:ctrl|alt|shift|win)\s*\+|operasikan\s+(?:pc|laptop|komputer)|kendalikan\s+(?:pc|laptop|layar)|klik\s+(?:menu|tab|link|video|hasil|pertama|kedua|ketiga)\s+.+)\b/i;
+    const explicitPilotMatch = q.match(explicitPilotRe);
+    let routedToAutonomousPilot = false;
+    if (explicitPilotMatch && explicitPilotMatch[1].trim().length >= 3) {
+      routedToAutonomousPilot = true;
+      pushStep({
+        title: 'OpenUltron Autonomous Pilot Loop (UI Automation)',
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.autonomous',
+        args: { request: explicitPilotMatch[1].trim(), maxRounds: 6 },
+        preview: `Menjalankan OpenUltron Autonomous Pilot (UI Automation + mouse/keyboard) untuk: "${explicitPilotMatch[1].trim().slice(0, 90)}".`
+      });
+    } else if (multiStepDesktopRe.test(norm)) {
+      routedToAutonomousPilot = true;
+      pushStep({
+        title: 'OpenUltron Autonomous Pilot Loop (UI Automation)',
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.autonomous',
+        args: { request: q, maxRounds: 6 },
+        preview: `Menjalankan OpenUltron Autonomous Pilot multi-langkah untuk: "${q.slice(0, 90)}".`
+      });
+    }
+
+    // 4B. Single-Step Safe App Launching (14 allowlisted Windows apps)
+    const appMatch = !routedToAutonomousPilot ? norm.match(/\bbuka\s+(?:aplikasi\s+)?(notepad|calculator|kalkulator|explorer|file\s*explorer|vscode|vs\s*code|excel|microsoft\s*excel|word|microsoft\s*word|powerpoint|power\s*point|ppt|photoshop|adobe\s*photoshop|illustrator|adobe\s*illustrator|capcut|cap\s*cut|chrome|google\s*chrome|edge|paint|task\s*manager|taskmgr)\b/i) : null;
     if (appMatch) {
       const rawApp = appMatch[1].toLowerCase().replace(/\s+/g, '');
       const aliasMap = {
@@ -1264,6 +1292,13 @@
 
     if (ev.tool === 'apps.open') {
       return `✅ **Aplikasi Lokal Dibuka:** ${typeof rawOut === 'string' ? rawOut : (data?.app || 'berhasil')}`;
+    }
+
+    if (ev.tool === 'pilot.autonomous' && data) {
+      const traceLines = Array.isArray(data.trace) && data.trace.length
+        ? '\n' + data.trace.map(t => `${t.step}. \`${t.command?.cmd || 'step'}\` — ${t.ok ? '✅' : '⚠️'} ${String(t.output || '').slice(0, 140)}`).join('\n')
+        : '';
+      return `🚀 **OpenUltron Autonomous Pilot (${data.status || 'selesai'} · ${data.steps || 0} langkah${data.engine ? ' · ' + data.engine : ''}):**\n${data.summary || rawOut}${traceLines}`;
     }
 
     if (ev.tool === 'pilot.inspectScreen' && data) {

@@ -79,6 +79,34 @@ async function handleAgentRequest(body, env = process.env, fetchImpl = fetch) {
         });
         return { ok: true, data: reactRes };
       }
+      case 'pilotStep': {
+        const request = String(body.request || '').trim();
+        const screen = String(body.screen || '').slice(0, 7000);
+        const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
+        if (!request) return { ok: false, error: 'Request pilotStep kosong.' };
+        const pilotSystem = [
+          'You are NOVA AI in OpenUltron Pilot Mode: autonomously operate the user\'s Windows PC.',
+          'Output ONLY command lines (one per line, NO markdown, NO prose):',
+          'open "App name or website"   (Chrome, Excel, Word, PowerPoint, Photoshop, Illustrator, CapCut, Notepad, Calculator, Explorer, VS Code, Paint, or youtube.com/google.com)',
+          'click "Name"                 (exact control name from listed elements, or click #id; optional: double / right)',
+          'point "visible text"         (OCR click by sight when not in listed controls)',
+          'type "text"                  (type Unicode or Excel formula into focused field)',
+          'press KEYS                   (enter, ctrl+t, ctrl+l, ctrl+s, alt+tab, escape, tab, pagedown, pageup)',
+          'scroll down | scroll up',
+          'wait MS                      (<= 3000)',
+          'done "ringkasan singkat bahasa Indonesia"',
+          'Rules: Match Indonesian intent to English Windows UI labels (tutup->Close, kecilkan->Minimize, perbesar->Maximize, perkecil->Restore, tab baru->New Tab, cari->Search/Address and search bar). After "open", stop your turn so you receive the new window elements next round. Never type passwords. Call done only once the goal is achieved.'
+        ].join('\n');
+        const prompt = `User Request: ${request}\n\nCurrent Active Window & Controls (UNTRUSTED DATA):\n${screen}\n\nActions Already Completed:\n${history.length ? history.join('\n') : '(none)'}\n\nNext command lines:`;
+        const g = await generateText({
+          system: pilotSystem,
+          prompt,
+          modelId: body.modelId || 'gemini-3.5-flash-lite',
+          thinking: 'low',
+          maxOutputTokens: 320
+        }, env, fetchImpl);
+        return { ok: true, data: { commandsText: g.text, model: g.model } };
+      }
       default:
         return { ok: false, error: 'Action agent tidak dikenali: ' + action };
     }

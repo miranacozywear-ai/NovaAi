@@ -13,6 +13,8 @@ const { runNetworkDiagnostics } = require('./network');
 const { PersistentMemoryStore } = require('./oss/memory-store');
 const { ToolRegistry } = require('./oss/mcp-client');
 const { runSystemBenchmark } = require('./oss/benchmark');
+const { createUltronDesktop } = require('./oss/ultron-desktop');
+const { createUltronPilot } = require('./oss/ultron-pilot');
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.NOVA_COMPANION_PORT || 47821);
@@ -48,6 +50,8 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
   const security = createSecurityManager(stateDir);
   const memoryStore = new PersistentMemoryStore(security.stateDir);
   const toolRegistry = new ToolRegistry();
+  const ultronDesktop = createUltronDesktop(security);
+  const ultronPilot = createUltronPilot({ security, ultronDesktop, executeLocalTool, runOllamaChat, fetchImpl });
   const nativeSpecs = [
     { name: 'system.diagnostics', category: 'diagnostics', description: 'Baca CPU, RAM, OS, uptime, dan status Ollama', sensitive: false },
     { name: 'network.diagnostics', category: 'network', description: 'Diagnosis Wi-Fi, link speed, DNS, ping/p95, jitter, loss (read-only)', sensitive: false },
@@ -192,6 +196,10 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
         return sendJson(res, 200, { ok: true, data: toolRegistry.list(), count: toolRegistry.list().length });
       }
 
+      if (req.method === 'GET' && urlPath === '/api/pilot/status') {
+        return sendJson(res, 200, { ok: true, data: ultronPilot.getStatus(), pilotEnabled: Boolean(security.config.pilotEnabled) });
+      }
+
       if (req.method !== 'POST') {
         return sendJson(res, 405, { ok: false, error: 'Metode tidak didukung.' });
       }
@@ -211,6 +219,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
 
       if (urlPath === '/api/emergency-stop') {
         scheduler.stopAll();
+        ultronPilot.requestStop('Emergency Stop diaktifkan oleh pengguna.');
         return sendJson(res, 200, { ok: true, data: security.triggerEmergencyStop(body.reason) });
       }
 
@@ -299,6 +308,26 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
         }
         const result = await executeLocalTool(tool, args, security, scheduler, fetchImpl, { signal: abortHandle.signal, memoryStore, toolRegistry });
         return sendJson(res, 200, { ok: true, data: result });
+      }
+
+      if (urlPath === '/api/pilot/elements') {
+        const snap = await ultronDesktop.desktopElements({ app: body.app || '', maxElements: Number(body.maxElements) || 85 }, { signal: abortHandle.signal });
+        return sendJson(res, 200, { ok: true, data: snap });
+      }
+
+      if (urlPath === '/api/pilot/run') {
+        const out = await ultronPilot.runPilot({ request: body.request, maxRounds: Number(body.maxRounds) || 6 }, { signal: abortHandle.signal });
+        return sendJson(res, 200, { ok: true, data: out });
+      }
+
+      if (urlPath === '/api/pilot/confirm') {
+        const out = await ultronPilot.confirmAndResume({ signal: abortHandle.signal });
+        return sendJson(res, 200, { ok: true, data: out });
+      }
+
+      if (urlPath === '/api/pilot/stop') {
+        ultronPilot.requestStop(body.reason || 'Dihentikan oleh pengguna.');
+        return sendJson(res, 200, { ok: true, data: ultronPilot.getStatus() });
       }
 
       if (urlPath === '/api/pilot/toggle') {

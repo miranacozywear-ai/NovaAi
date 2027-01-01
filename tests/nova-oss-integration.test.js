@@ -277,6 +277,34 @@ async function run() {
     assert.strictEqual(ocr.steps[0].tool, 'pilot.readScreenText');
   });
 
+  console.log('\n=== 9. OpenUltron UI Automation Pilot Parser, OWASP Safety & Intent Routing ===');
+  await test('OpenUltron parsePilotLine, OWASP risky classifier, and pilot.autonomous routing work accurately', () => {
+    const { parsePilotLine } = require('../desktop-companion/oss/ultron-pilot');
+    const { isRiskyClickLabel, isRiskyKeyCombo } = require('../desktop-companion/oss/ultron-desktop');
+
+    const c1 = parsePilotLine('click "#4 Document Text Editor"');
+    assert.deepStrictEqual(c1.args, { id: 4, name: 'Text Editor', double: false, right: false });
+    const c2 = parsePilotLine('type "=SUM(A1:A10)"');
+    assert.deepStrictEqual(c2.args, { text: '=SUM(A1:A10)', id: null });
+    const c3 = parsePilotLine('press ctrl+t');
+    assert.strictEqual(c3.args.keys, 'ctrl+t');
+
+    assert.strictEqual(isRiskyClickLabel('Close'), true);
+    assert.strictEqual(isRiskyClickLabel('Delete File'), true);
+    assert.strictEqual(isRiskyClickLabel('Minimize'), false);
+    assert.strictEqual(isRiskyClickLabel('New Tab'), false);
+    assert.strictEqual(isRiskyKeyCombo('alt+f4'), true);
+    assert.strictEqual(isRiskyKeyCombo('ctrl+t'), false);
+
+    const p1 = detectChatAgentIntent('pilot: buka kalkulator lalu hitung 25+17');
+    assert.strictEqual(p1.steps[0].tool, 'pilot.autonomous');
+    const p2 = detectChatAgentIntent('buka chrome lalu cari lagu lofi di youtube');
+    assert.strictEqual(p2.steps[0].tool, 'pilot.autonomous');
+    const w1 = detectChatAgentIntent('tutup Google Chrome');
+    assert.strictEqual(w1.steps[1].args.kind, 'window_control');
+    assert.strictEqual(w1.steps[1].args.winAction, 'close');
+  });
+
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
   console.log(`\nALL ${passed} OSS INTEGRATION TESTS PASSED!\n`);
 }

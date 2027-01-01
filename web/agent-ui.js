@@ -791,13 +791,21 @@
       ${d ? `
         <div class="nh-card">
           <div class="nh-card-head">
-            <span>NOVA Pilot Mode (Mouse, Keyboard &amp; OCR Layar)</span>
+            <span>NOVA Pilot Mode (OpenUltron UI Automation + Mouse/Keyboard)</span>
             <span class="nh-tag ${state.pilotEnabled ? 'risk-low' : 'risk-medium'}">${state.pilotEnabled ? 'AKTIF' : 'TERKUNCI'}</span>
           </div>
-          <div class="nh-muted">Mengizinkan NOVA membaca teks layar (WinRT OCR), memindahkan fokus jendela, mengetik teks, dan mengklik di Windows (tetap memakai verifikasi PID &amp; tombol persetujuan).</div>
+          <div class="nh-muted">Membaca seluruh tombol &amp; menu aplikasi Windows secara otomatis (UI Automation + WinRT OCR) dan menjalankan tugas multi-langkah. Gerakkan mouse Anda sendiri atau tekan Stop untuk berhenti kapan saja.</div>
           <div class="nh-row">
             <button type="button" class="nh-btn ${state.pilotEnabled ? '' : 'primary'}" id="nhPilotToggleBtn">${state.pilotEnabled ? 'Nonaktifkan Pilot Mode' : 'Aktifkan Pilot Mode'}</button>
+            <button type="button" class="nh-btn" id="nhPilotUiaBtn">Inspeksi Tombol Jendela Aktif</button>
           </div>
+          ${state.pilotEnabled ? `
+            <input class="nh-input" id="nhPilotGoalInput" placeholder="Perintah otonom, mis: Buka Kalkulator lalu hitung 25+17" />
+            <div class="nh-row">
+              <button type="button" class="nh-btn primary" id="nhPilotRunBtn">Jalankan Pilot Otonom</button>
+              <button type="button" class="nh-btn danger" id="nhPilotStopBtn">Hentikan Pilot</button>
+            </div>
+          ` : ''}
           <div class="nh-muted" id="nhPilotMsg"></div>
         </div>
         <div class="nh-card">
@@ -871,6 +879,37 @@
         btn.disabled = false;
         if (pMsg) pMsg.textContent = 'Gagal mengubah Pilot Mode: ' + e.message;
       }
+    });
+    document.getElementById('nhPilotUiaBtn')?.addEventListener('click', async () => {
+      const pMsg = document.getElementById('nhPilotMsg');
+      if (pMsg) pMsg.textContent = 'Membaca UI Automation tree jendela aktif…';
+      try {
+        const r = await apiCompanion('/api/pilot/elements', { method: 'POST', body: { app: '' } });
+        const d = r.data || {};
+        if (pMsg) pMsg.textContent = `Jendela: "${d.window}" (${d.processName}) · ${d.count || 0} kontrol: ${(d.elements || []).slice(0, 8).join(', ')}`;
+      } catch (e) {
+        if (pMsg) pMsg.textContent = 'Gagal membaca UIA: ' + e.message;
+      }
+    });
+    document.getElementById('nhPilotRunBtn')?.addEventListener('click', async () => {
+      const inp = document.getElementById('nhPilotGoalInput');
+      const pMsg = document.getElementById('nhPilotMsg');
+      const req = String(inp?.value || '').trim();
+      if (!req) { if (pMsg) pMsg.textContent = 'Tulis perintah otonom terlebih dahulu.'; return; }
+      if (pMsg) pMsg.textContent = '🚀 OpenUltron Pilot sedang berjalan (gerakkan mouse untuk berhenti)…';
+      try {
+        const r = await runAutonomousPilotWithUi(req);
+        if (pMsg) pMsg.textContent = r.summary || 'Selesai.';
+      } catch (e) {
+        if (pMsg) pMsg.textContent = 'Gagal: ' + e.message;
+      }
+    });
+    document.getElementById('nhPilotStopBtn')?.addEventListener('click', async () => {
+      const pMsg = document.getElementById('nhPilotMsg');
+      try {
+        await apiCompanion('/api/pilot/stop', { method: 'POST', body: { reason: 'Dihentikan lewat tombol Stop Pilot.' } });
+        if (pMsg) pMsg.textContent = 'Pilot dihentikan.';
+      } catch (e) {}
     });
     document.getElementById('nhBenchRunBtn')?.addEventListener('click', async () => {
       const btn = document.getElementById('nhBenchRunBtn');
@@ -1138,6 +1177,96 @@
     else if (state.tab === 'security') renderSecurityTab(body);
   }
 
+  function showPilotLiveBanner(label) {
+    let el = document.getElementById('novaPilotLivePill');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'novaPilotLivePill';
+      el.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:99998;display:flex;align-items:center;gap:10px;padding:8px 14px;border-radius:999px;background:rgba(30,27,46,0.92);color:#fff;font-size:12.5px;box-shadow:0 12px 32px rgba(0,0,0,0.25);backdrop-filter:blur(12px);';
+      const txt = document.createElement('span');
+      txt.id = 'novaPilotLiveTxt';
+      const stopBtn = document.createElement('button');
+      stopBtn.type = 'button';
+      stopBtn.textContent = 'Stop Pilot';
+      stopBtn.style.cssText = 'cursor:pointer;border:none;border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:700;background:#ef4444;color:#fff;';
+      stopBtn.addEventListener('click', () => {
+        apiCompanion('/api/pilot/stop', { method: 'POST', body: { reason: 'Dihentikan lewat banner Stop Pilot.' } }).catch(() => {});
+        el.remove();
+      });
+      el.append(txt, stopBtn);
+      document.body.append(el);
+    }
+    const txt = document.getElementById('novaPilotLiveTxt');
+    if (txt) txt.textContent = label || '🚀 NOVA Pilot (OpenUltron) aktif · Gerakkan mouse untuk berhenti';
+    return () => { try { el.remove(); } catch (e) {} };
+  }
+
+  function showPilotConfirmModal(pilotData) {
+    const existing = document.getElementById('novaVoiceApprovalStack');
+    if (existing) existing.remove();
+    const stack = document.createElement('div');
+    stack.id = 'novaVoiceApprovalStack';
+    stack.style.cssText = 'position:fixed;left:50%;bottom:118px;transform:translateX(-50%);width:min(520px,calc(100vw - 28px));z-index:99999;';
+    const card = document.createElement('div');
+    card.style.cssText = 'background:rgba(255,255,255,0.97);backdrop-filter:blur(16px);border:1px solid rgba(239,68,68,0.4);box-shadow:0 16px 42px rgba(36,28,74,0.2);border-radius:16px;padding:14px 16px;color:#1e1b2e;';
+    const h = document.createElement('div');
+    h.style.cssText = 'font-weight:700;font-size:13.5px;color:#991b1b;margin-bottom:6px;';
+    h.textContent = '🔐 Konfirmasi Aksi Berisiko (OpenUltron Pilot)';
+    const p = document.createElement('div');
+    p.style.cssText = 'font-size:12.5px;line-height:1.45;color:#374151;margin-bottom:10px;';
+    p.textContent = (pilotData.riskReason || 'Aksi membutuhkan persetujuan Anda.') + ' · Perintah: ' + JSON.stringify(pilotData.pendingCommand || {});
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;';
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.textContent = 'Setujui & Lanjutkan';
+    okBtn.style.cssText = 'cursor:pointer;border:none;border-radius:10px;padding:8px 14px;font-size:12.5px;font-weight:600;background:#6d5dfc;color:#fff;';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'Batalkan';
+    cancelBtn.style.cssText = 'cursor:pointer;border:1px solid #cbd5e1;border-radius:10px;padding:8px 14px;font-size:12.5px;font-weight:600;background:#fff;color:#334155;';
+    okBtn.addEventListener('click', async () => {
+      okBtn.disabled = true; cancelBtn.disabled = true; okBtn.textContent = 'Melanjutkan…';
+      const hide = showPilotLiveBanner('🚀 Melanjutkan OpenUltron Pilot…');
+      try {
+        const res = await apiCompanion('/api/pilot/confirm', { method: 'POST', body: {} });
+        hide();
+        card.innerHTML = '';
+        const st = document.createElement('div');
+        st.style.cssText = 'font-size:12.5px;color:#065f46;';
+        st.textContent = '✅ ' + String(res.data?.summary || 'Selesai.');
+        card.append(st);
+        setTimeout(() => stack.remove(), 5000);
+      } catch (err) {
+        hide();
+        okBtn.disabled = false; cancelBtn.disabled = false; okBtn.textContent = 'Coba Lagi';
+        p.textContent = '❌ Gagal: ' + err.message;
+      }
+    });
+    cancelBtn.addEventListener('click', () => {
+      apiCompanion('/api/pilot/stop', { method: 'POST', body: { reason: 'Dibatalkan pengguna.' } }).catch(() => {});
+      stack.remove();
+    });
+    row.append(okBtn, cancelBtn);
+    card.append(h, p, row);
+    stack.append(card);
+    document.body.append(stack);
+  }
+
+  async function runAutonomousPilotWithUi(requestText, maxRounds = 6) {
+    const hideBanner = showPilotLiveBanner('🚀 NOVA Pilot (OpenUltron) berjalan… Gerakkan mouse untuk berhenti');
+    try {
+      const r = await apiCompanion('/api/pilot/run', { method: 'POST', body: { request: requestText, maxRounds } });
+      const data = r.data || {};
+      if (data.requiresConfirmation) {
+        showPilotConfirmModal(data);
+      }
+      return data;
+    } finally {
+      hideBanner();
+    }
+  }
+
   async function executeSingleBridgeStep(step, approved = false, context = {}) {
     if (state.aborted || state.companionHalted) {
       return {
@@ -1154,6 +1283,19 @@
     const goal = String(context.goal || step.title || '');
     const history = Array.isArray(context.conversationHistory) ? context.conversationHistory : [];
     try {
+      if (step.tool === 'pilot.autonomous') {
+        const data = await runAutonomousPilotWithUi(step.args?.request || goal, Number(step.args?.maxRounds) || 6);
+        return {
+          stepId: step.id,
+          title: step.title,
+          tool: step.tool,
+          agentRole: 'executor',
+          ok: Boolean(data.ok !== false),
+          output: data.summary || 'Pilot selesai.',
+          data,
+          ms: Date.now() - t0
+        };
+      }
       let res;
       if (step.tool === 'reasoning.synthesize' || step.target === 'cloud') {
         const isStrictOffline = state.policy === 'offline-local' || navigator.onLine === false;
