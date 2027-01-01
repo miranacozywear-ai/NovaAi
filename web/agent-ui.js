@@ -36,6 +36,7 @@
     companionAutoConnect: false,
     pilotEnabled: false,
     localCompanionProxy: '',
+    bridgeCsrf: '',
     manualDisconnected: false,
     companionHalted: false,
     diagnostics: null,
@@ -139,6 +140,9 @@
         if (json.localMode && json.companionProxyPath) {
           state.localCompanionProxy = String(json.companionProxyPath).replace(/\/+$/, '');
         }
+        if (json.bridgeCsrf) {
+          state.bridgeCsrf = String(json.bridgeCsrf);
+        }
         return json;
       }
     } catch (e) {}
@@ -185,6 +189,9 @@
       'X-Nova-Session': SESSION_ID,
       'X-Nova-User': state.authStatus?.userId || 'owner'
     };
+    if (useLocalBridge && state.bridgeCsrf) {
+      headers['X-Nova-Bridge-Csrf'] = state.bridgeCsrf;
+    }
     if (!useLocalBridge && _companionTokenMemory) {
       headers['X-Nova-Token'] = _companionTokenMemory;
     }
@@ -200,6 +207,13 @@
     let resp;
     try {
       resp = await fetch(url, opts);
+      if (useLocalBridge && resp.status === 403) {
+        await refreshLocalStatus();
+        if (state.bridgeCsrf) {
+          opts.headers['X-Nova-Bridge-Csrf'] = state.bridgeCsrf;
+          resp = await fetch(url, opts);
+        }
+      }
     } catch (netErr) {
       await probeLocalNetworkPermission();
       if (state.lnaPermission === 'denied' || state.lnaPermission === 'revoked') {
@@ -1268,6 +1282,27 @@
   }
 
   async function executeSingleBridgeStep(step, approved = false, context = {}) {
+    if (step.tool === 'emergency.stop') {
+      const t0 = Date.now();
+      state.aborted = true;
+      state.running = false;
+      if (state.companionConnected) {
+        await apiCompanion('/api/pilot/stop', { method: 'POST', body: { reason: step.args?.reason || 'Perintah berhenti pengguna' } }).catch(() => {});
+        await apiCompanion('/api/emergency-stop', { method: 'POST', body: { reason: step.args?.reason || 'Perintah berhenti pengguna' } }).catch(() => {});
+        state.companionHalted = true;
+      }
+      updateHeaderBadge();
+      return {
+        stepId: step.id,
+        title: step.title,
+        tool: 'emergency.stop',
+        agentRole: 'guardian',
+        ok: true,
+        output: 'Emergency Stop diaktifkan. Seluruh eksekusi agen, NOVA Pilot, dan antrean tindakan telah dihentikan dengan aman.',
+        data: { halted: true },
+        ms: Date.now() - t0
+      };
+    }
     if (state.aborted || state.companionHalted) {
       return {
         stepId: step.id,
@@ -1283,6 +1318,114 @@
     const goal = String(context.goal || step.title || '');
     const history = Array.isArray(context.conversationHistory) ? context.conversationHistory : [];
     try {
+      if (step.tool === 'vision.analyze') {
+        const r = await apiCompanion('/api/vision/analyze', {
+          method: 'POST',
+          body: { question: step.args?.question || goal }
+        });
+        return {
+          stepId: step.id,
+          title: step.title,
+          tool: 'vision.analyze',
+          agentRole: 'researcher',
+          ok: true,
+          output: r.data?.analysis || 'Layar dianalisis.',
+          data: r.data || null,
+          ms: Date.now() - t0
+        };
+      }
+      if (step.tool === 'excel.write') {
+        if (!approved) throw new Error('Menulis data dan rumus ke Excel memerlukan persetujuan pengguna.');
+        const cells = Array.isArray(step.args?.cells) ? step.args.cells : [];
+        const openIfClosed = step.args?.openIfClosed !== false;
+        const prev = await apiCompanion('/api/excel/write', {
+          method: 'POST',
+          body: { cells, openIfClosed }
+        });
+        const approvalId = prev.data?.approvalId;
+        if (!approvalId) throw new Error('Tiket persetujuan excel.write tidak diterima.');
+        const exec = await apiCompanion('/api/excel/write', {
+          method: 'POST',
+          body: { cells, openIfClosed, approved: true, approvalId }
+        });
+        return {
+          stepId: step.id,
+          title: step.title,
+          tool: 'excel.write',
+          agentRole: 'executor',
+          ok: true,
+          output: `Berhasil menulis & memverifikasi ${exec.data?.writtenCount || cells.length} sel di ${exec.data?.workbook || 'Excel'}.`,
+          data: exec.data || null,
+          ms: Date.now() - t0
+        };
+      }
+      if (step.tool === 'excel.read') {
+        const r = await apiCompanion('/api/excel/read', {
+          method: 'POST',
+          body: { range: step.args?.range || 'A1:E10' }
+        });
+        return {
+          stepId: step.id,
+          title: step.title,
+          tool: 'excel.read',
+          agentRole: 'researcher',
+          ok: true,
+          output: `Membaca ${Array.isArray(r.data?.cells) ? r.data.cells.length : 0} sel dari ${r.data?.workbook || 'Excel'}.`,
+          data: r.data || null,
+          ms: Date.now() - t0
+        };
+      }
+      if (step.tool === 'memory.save') {
+        const textToSave = String(step.args?.text || '').trim();
+        const r = await apiCompanion('/api/memory/save', {
+          method: 'POST',
+          body: { text: textToSave, category: step.args?.category || 'user', source: step.args?.source || 'chat' }
+        });
+        if (textToSave && !state.memories.some(m => m.text.toLowerCase() === textToSave.toLowerCase())) {
+          state.memories.unshift({ id: r.data?.id || ('MEM-' + Date.now()), text: textToSave, category: 'user', ts: Date.now() });
+          saveMemories();
+        }
+        return {
+          stepId: step.id,
+          title: step.title,
+          tool: 'memory.save',
+          agentRole: 'executor',
+          ok: true,
+          output: `Disimpan ke memori permanen: "${textToSave}".`,
+          data: r.data || { text: textToSave },
+          ms: Date.now() - t0
+        };
+      }
+      if (step.tool === 'memory.search') {
+        const query = String(step.args?.query || goal).trim();
+        const r = await apiCompanion('/api/memory/search', {
+          method: 'POST',
+          body: { query, topK: Number(step.args?.topK) || 6 }
+        }).catch(() => ({ data: [] }));
+        let hits = Array.isArray(r.data) ? r.data : [];
+        if (!hits.length) {
+          const allMem = await apiCompanion('/api/memory').catch(() => ({ data: [] }));
+          if (Array.isArray(allMem.data) && allMem.data.length) {
+            hits = allMem.data.slice(0, 6);
+          }
+        }
+        const sharedHist = Array.isArray(window.NOVA_SHARED_HISTORY) ? window.NOVA_SHARED_HISTORY : [];
+        const mergedHist = [...history, ...sharedHist].slice(-8);
+        const recentContext = mergedHist
+          .filter(h => h && h.text && !/ingat pekerjaan/i.test(String(h.text)))
+          .slice(-4)
+          .map(h => `${h.role === 'user' ? 'Anda' : 'NOVA'}: ${String(h.text).slice(0, 180)}`);
+        return {
+          stepId: step.id,
+          title: step.title,
+          tool: 'memory.search',
+          agentRole: 'researcher',
+          ok: true,
+          output: hits.length ? `Ditemukan ${hits.length} catatan memori relevan.` : 'Pencarian memori selesai.',
+          data: { hits, recentContext },
+          ms: Date.now() - t0
+        };
+      }
       if (step.tool === 'pilot.autonomous') {
         const data = await runAutonomousPilotWithUi(step.args?.request || goal, Number(step.args?.maxRounds) || 6);
         return {
@@ -1666,9 +1809,72 @@
           conversationHistory
         });
       },
+      shouldTryLlmIntent(text) {
+        const q = String(text || '').trim();
+        if (q.length < 8) return false;
+        const isStrictOffline = state.policy === 'offline-local' || (typeof navigator !== 'undefined' && navigator.onLine === false);
+        if (isStrictOffline) return false;
+        return /\b(?:layar|monitor|screen|excel|sheets|notepad|chrome|photoshop|illustrator|capcut|laptop|pc|komputer|ram|cpu|wifi|jaringan|klik|ketik|buka|tutup|kecilkan|perbesar|scroll|ingat|memori|jadwal|agenda|laporan|berhenti|stop|batal|hapus|simpan|file|folder)\b/i.test(q);
+      },
       async runMainChatTurn(text, opts = {}) {
-        const conversationHistory = Array.isArray(opts.conversationHistory) ? opts.conversationHistory : [];
-        const intent = this.detectIntent(text, conversationHistory);
+        const shared = Array.isArray(window.NOVA_SHARED_HISTORY) ? window.NOVA_SHARED_HISTORY : [];
+        const conversationHistory = Array.isArray(opts.conversationHistory) && opts.conversationHistory.length
+          ? opts.conversationHistory
+          : shared;
+        let intent = this.detectIntent(text, conversationHistory);
+
+        // Unified LLM-first intent classification fallback when fast deterministic rules return general_chat
+        const isStrictOffline = state.policy === 'offline-local' || (typeof navigator !== 'undefined' && navigator.onLine === false);
+        if (!intent.shouldUseAgent && !isStrictOffline && String(text || '').trim().length >= 8) {
+          try {
+            const cls = await apiAgent({
+              action: 'classifyIntent',
+              text,
+              history: conversationHistory.slice(-6),
+              companionConnected: state.companionConnected
+            });
+            const conf = Number(cls?.confidence || 0);
+            if (cls && conf >= 0.72) {
+              if (cls.category === 'emergency_stop') {
+                intent = this.detectIntent('berhenti sekarang', conversationHistory);
+              } else if (cls.category === 'clarify' && cls.clarifyingQuestion) {
+                intent = { shouldUseAgent: true, needsClarification: true, reason: 'llm_clarify', requiresCompanion: false, clarifyingQuestion: cls.clarifyingQuestion, steps: [] };
+              } else if (cls.category === 'screen_analyze') {
+                intent = this.detectIntent('baca layar saya', conversationHistory);
+              } else if (cls.category === 'device_diag') {
+                intent = this.detectIntent('periksa performa laptop saya', conversationHistory);
+              } else if (cls.category === 'network_diag') {
+                intent = this.detectIntent('cek jaringan wifi saya', conversationHistory);
+              } else if (cls.category === 'excel_work') {
+                intent = this.detectIntent('buka excel, isi data dan rumus', conversationHistory);
+              } else if (cls.category === 'memory_recall') {
+                intent = this.detectIntent('ingat pekerjaan saya tadi', conversationHistory);
+              } else if (cls.category === 'pilot_desktop' && state.companionConnected) {
+                intent = {
+                  shouldUseAgent: true,
+                  needsClarification: false,
+                  reason: 'llm_pilot_desktop',
+                  requiresCompanion: true,
+                  steps: [{
+                    id: 'chat-step-1',
+                    order: 1,
+                    title: 'OpenUltron Autonomous Pilot (LLM Intent)',
+                    agentRole: 'executor',
+                    target: 'desktop-companion',
+                    tool: 'pilot.autonomous',
+                    args: { request: cls.pilotRequest || text, maxRounds: 6 },
+                    contentFromPriorStep: false,
+                    riskLevel: 'medium',
+                    requiresApproval: false,
+                    needsCompanion: true,
+                    preview: `Menjalankan OpenUltron Pilot sesuai niat pengguna: "${(cls.pilotRequest || text).slice(0, 90)}"`
+                  }]
+                };
+              }
+            }
+          } catch (e) {}
+        }
+
         if (!intent.shouldUseAgent) {
           return { handled: false, intent };
         }
@@ -1683,7 +1889,7 @@
             summary: '❓ **Klarifikasi Diperlukan:** ' + intent.clarifyingQuestion
           };
         }
-        if (state.aborted || state.companionHalted) {
+        if (!intent.isEmergencyStop && (state.aborted || state.companionHalted)) {
           return {
             handled: true,
             ok: false,
@@ -1716,6 +1922,17 @@
         let lastSubstantiveText = '';
 
         for (const step of steps) {
+          if (!intent.isEmergencyStop && (state.aborted || state.companionHalted)) {
+            evidence.push({
+              stepId: step.id,
+              title: step.title,
+              tool: step.tool,
+              agentRole: 'guardian',
+              ok: false,
+              error: 'Antrean tindakan dihentikan karena Emergency Stop aktif.'
+            });
+            break;
+          }
           if (step.tool === 'files.write' && (step.contentFromPriorStep || !String(step.args?.content || '').trim())) {
             let content = lastSubstantiveText;
             if (!content || content.length < 100) {
@@ -1872,6 +2089,13 @@
 
         refreshCompanion(true);
         const allOk = evidence.every(e => e.ok);
+        // Share turn context across Chat, Voice Live, and Screen Share
+        try {
+          if (!Array.isArray(window.NOVA_SHARED_HISTORY)) window.NOVA_SHARED_HISTORY = [];
+          window.NOVA_SHARED_HISTORY.push({ role: 'user', text: String(text || '').slice(0, 300), ts: Date.now() });
+          window.NOVA_SHARED_HISTORY.push({ role: 'assistant', text: String(summary || '').slice(0, 400), ts: Date.now() });
+          if (window.NOVA_SHARED_HISTORY.length > 20) window.NOVA_SHARED_HISTORY.splice(0, window.NOVA_SHARED_HISTORY.length - 20);
+        } catch (e) {}
         return {
           handled: true,
           ok: allOk,

@@ -115,6 +115,29 @@ async function run() {
         'X-Nova-Session': 'sess-test'
       });
       assert.strictEqual(evilHost.status, 403);
+
+      // Missing double-submit CSRF cookie/header must also be rejected (403)
+      const noCsrf = await request(port, '/local-companion/health', {
+        Host: `127.0.0.1:${port}`,
+        'X-Nova-Session': 'sess-test'
+      });
+      assert.strictEqual(noCsrf.status, 403);
+
+      // Wrong CSRF header even with valid cookie must be rejected (403)
+      const statusResp = await request(port, '/api/local-status', { Host: `127.0.0.1:${port}` });
+      const statusJson = JSON.parse(statusResp.body);
+      assert.ok(statusJson.bridgeCsrf && statusJson.bridgeCsrf.length >= 32, 'Expected bridgeCsrf token');
+      const setCookie = [].concat(statusResp.headers['set-cookie'] || []).join('; ');
+      const cookieMatch = setCookie.match(/nova_local_bridge=([^;]+)/);
+      assert.ok(cookieMatch, 'Expected HttpOnly nova_local_bridge cookie');
+
+      const badCsrf = await request(port, '/local-companion/health', {
+        Host: `127.0.0.1:${port}`,
+        Cookie: `nova_local_bridge=${cookieMatch[1]}`,
+        'X-Nova-Session': 'sess-test',
+        'X-Nova-Bridge-Csrf': 'invalid-csrf-token'
+      });
+      assert.strictEqual(badCsrf.status, 403);
     });
   } finally {
     await new Promise(resolve => server.close(resolve));

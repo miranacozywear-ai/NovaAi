@@ -50,8 +50,21 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
   const security = createSecurityManager(stateDir);
   const memoryStore = new PersistentMemoryStore(security.stateDir);
   const toolRegistry = new ToolRegistry();
-  const ultronDesktop = createUltronDesktop(security);
+  const ultronDesktop = createUltronDesktop(security, { fetchImpl });
   const ultronPilot = createUltronPilot({ security, ultronDesktop, executeLocalTool, runOllamaChat, fetchImpl });
+
+  // Arm persistent Native Win32 Worker + Global Esc-2x Emergency Stop thread
+  if (ultronDesktop.worker && ultronDesktop.worker.isSupported()) {
+    ultronDesktop.worker.on('global_esc_stop', (ev) => {
+      const why = String(ev?.reason || 'Emergency Stop global (Esc 2x).');
+      scheduler.stopAll();
+      ultronPilot.requestStop(why);
+      security.triggerEmergencyStop(why);
+    });
+    if (security.config.pilotEnabled) {
+      ultronDesktop.worker.ensureStarted().catch(() => {});
+    }
+  }
   const nativeSpecs = [
     { name: 'system.diagnostics', category: 'diagnostics', description: 'Baca CPU, RAM, OS, uptime, dan status Ollama', sensitive: false },
     { name: 'network.diagnostics', category: 'network', description: 'Diagnosis Wi-Fi, link speed, DNS, ping/p95, jitter, loss (read-only)', sensitive: false },
@@ -233,7 +246,7 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
         return sendJson(res, 200, { ok: true, message: 'Token lama & seluruh sesi auto-connect dicabut. Token baru tersimpan di .nova-companion/token.secret', tokenPreview: newToken.slice(0, 10) + '…' });
       }
 
-      if (urlPath === '/api/memory/save') {
+      if (urlPath === '/api/memory/save' || urlPath === '/api/memory/add') {
         const saved = memoryStore.add(body.text, { category: body.category, source: body.source || 'user', trust: body.trust || 'trusted' });
         return sendJson(res, 200, { ok: true, data: saved });
       }
@@ -330,9 +343,33 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
         return sendJson(res, 200, { ok: true, data: ultronPilot.getStatus() });
       }
 
+      if (urlPath === '/api/vision/analyze') {
+        const out = await ultronDesktop.analyzeCurrentScreen({ question: body.question || 'Analisis tampilan layar saat ini.' }, { signal: abortHandle.signal });
+        return sendJson(res, 200, { ok: true, data: out });
+      }
+
+      if (urlPath === '/api/excel/read') {
+        const out = await ultronDesktop.excelRead({ range: body.range || 'A1:F15' });
+        return sendJson(res, 200, { ok: true, data: out });
+      }
+
+      if (urlPath === '/api/excel/write') {
+        if (!body.approved || !body.approvalId) {
+          const preview = `Menulis ${Array.isArray(body.cells) ? body.cells.length : 0} sel/rumus langsung ke Microsoft Excel aktif.`;
+          const ticket = security.createApprovalTicket('excel.write', { cells: body.cells || [], openIfClosed: body.openIfClosed !== false }, preview, { userId, sessionId });
+          return sendJson(res, 200, { ok: true, requiresApproval: true, data: { approvalId: ticket.id, preview, expiresAt: ticket.expiresAt } });
+        }
+        const ticket = security.consumeApprovalTicket(body.approvalId, 'excel.write', { cells: body.cells || [], openIfClosed: body.openIfClosed !== false }, { userId, sessionId });
+        const out = await ultronDesktop.excelWrite({ cells: ticket.args.cells || [], openIfClosed: ticket.args.openIfClosed !== false });
+        return sendJson(res, 200, { ok: true, data: out });
+      }
+
       if (urlPath === '/api/pilot/toggle') {
         const nextVal = Boolean(body.enabled);
         security.config.pilotEnabled = nextVal;
+        if (nextVal && ultronDesktop.worker && ultronDesktop.worker.isSupported()) {
+          ultronDesktop.worker.ensureStarted().catch(() => {});
+        }
         try {
           const fs = require('fs');
           const path = require('path');

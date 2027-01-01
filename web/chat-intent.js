@@ -23,7 +23,8 @@
     'scheduler.remove',
     'pilot.screenshot',
     'pilot.action',
-    'network.optimize'
+    'network.optimize',
+    'excel.write'
   ]);
 
   const STUB_CONTENT_RE = /Tujuan:\s*[\s\S]*Dibuat oleh NOVA AI Personal Agent\.?\s*$/i;
@@ -323,6 +324,32 @@
     const steps = [];
     let order = 1;
 
+    // 0. TOP PRIORITY: Natural Emergency Stop ("Berhenti sekarang", "Stop semua", "Batalkan semua aksi")
+    if (/^(?:tolong\s+)?(?:berhenti|stop|hentikan|batalkan)(?:\s+(?:sekarang|dulu|semua|semuanya|aksi|eksekusi|pilot|agen|proses|kerjaan|tugas|dong|ya)){0,4}[!.]*$/i.test(norm)) {
+      return {
+        shouldUseAgent: true,
+        needsClarification: false,
+        isEmergencyStop: true,
+        reason: 'emergency_stop_command',
+        requiresCompanion: false,
+        steps: [{
+          id: 'chat-step-1',
+          order: 1,
+          title: 'Emergency Stop — Hentikan Eksekusi & Antrean Aksi',
+          agentRole: 'guardian',
+          target: 'desktop-companion',
+          tool: 'emergency.stop',
+          args: { reason: q },
+          contentFromPriorStep: false,
+          riskLevel: 'low',
+          requiresApproval: false,
+          needsCompanion: false,
+          preview: 'Menghentikan seluruh eksekusi agen, Pilot Mode, dan antrean tindakan dengan aman.',
+          rollbackStrategy: 'Status Emergency Stop dapat diaktifkan kembali kapan saja dari Agent Hub.'
+        }]
+      };
+    }
+
     const pushStep = (s) => {
       const sensitive = SENSITIVE_TOOLS.has(s.tool) || Boolean(s.requiresApproval);
       steps.push({
@@ -345,7 +372,7 @@
     };
 
     // Detect whether user wants deep analysis / recommendations / substantive report writing
-    const asksAnalysis = /\b(?:analisis|evaluasi|rekomendasi|saran|bandingkan|kenapa|penyebab|diagnosa|optimal|upgrade|bagus\s+tidak|aman\s+tidak|rangkum|ringkas|kesimpulan)\b/i.test(norm);
+    const asksAnalysis = /\b(?:analisis|evaluasi|rekomendasi|saran|bandingkan|kenapa|penyebab|diagnosa|optimal|upgrade|bagus\s+tidak|aman\s+tidak|rangkum|ringkas|kesimpulan|performa\s+(?:laptop|pc|perangkat|sistem)|kesehatan\s+(?:laptop|pc|perangkat|sistem))\b/i.test(norm);
     const asksSubstantiveDoc = /\b(?:buat\s+laporan|tulis\s+laporan|simpan\s+laporan|laporan\s+(?:pekerjaan|kinerja|analisis|harian|mingguan|sistem|jaringan|perangkat|desain)|buat\s+dokumen|tulis\s+dokumen|buat\s+ringkasan|simpan\s+analisis|simpan\s+hasil)\b/i.test(norm);
 
     // Detect recurring schedule-only requests FIRST so "jadwalkan cek wifi setiap 30 menit" doesn't also run an unrequested immediate check
@@ -457,13 +484,44 @@
       });
     }
 
-    // 4. Open Allowlisted Local App
+    // 3B. Real Microsoft Excel Data & Formula Automation (COM Verified!)
+    const asksExcelFormulaWork = /\bexcel\b/i.test(norm) && /\b(?:isi|tulis|buat|hitung|rumus|formula|tabel|sel|cell|sum|average|data)\b/i.test(norm);
+    let handledExcelDirect = false;
+    if (asksExcelFormulaWork) {
+      handledExcelDirect = true;
+      const defaultCells = [
+        { address: 'A1', value: 'Item' },
+        { address: 'B1', value: 'Qty' },
+        { address: 'C1', value: 'Harga' },
+        { address: 'D1', value: 'Subtotal' },
+        { address: 'A2', value: 'Desain Banner' },
+        { address: 'B2', value: 3 },
+        { address: 'C2', value: 150000 },
+        { address: 'D2', formula: '=B2*C2' },
+        { address: 'A3', value: 'Desain Katalog' },
+        { address: 'B3', value: 2 },
+        { address: 'C3', value: 250000 },
+        { address: 'D3', formula: '=B3*C3' },
+        { address: 'A4', value: 'TOTAL' },
+        { address: 'D4', formula: '=SUM(D2:D3)' }
+      ];
+      pushStep({
+        title: 'Buka Microsoft Excel, Isi Data & Rumus (=B*C, =SUM)',
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'excel.write',
+        args: { openIfClosed: true, cells: defaultCells, verifyRange: 'A1:D5' },
+        requiresApproval: true,
+        preview: 'Membuka/mengaktifkan Microsoft Excel lalu menulis 14 sel data & rumus aktif (=B2*C2, =B3*C3, =SUM(D2:D3)) dan memverifikasi nilai terhitung (wajib persetujuan).'
+      });
+    }
+
     // 4. OpenUltron Autonomous Multi-Step Pilot Loop (takes priority over single-step apps.open on multi-step commands!)
     const explicitPilotRe = /^(?:pilot|mode\s+pilot|ultron)\s*[:,-]?\s*(.+)$/i;
-    const multiStepDesktopRe = /\b(?:buka\s+(?:chrome|google\s+chrome|edge|notepad|kalkulator|calculator|excel|word|explorer|photoshop|illustrator|capcut|vscode|youtube)\s+(?:lalu|terus|dan|kemudian|trus)\s+.+|scroll\s+(?:ke\s+)?(?:bawah|atas|down|up)|buka\s+tab\s+baru|tutup\s+tab|tekan\s+(?:ctrl|alt|shift|win)\s*\+|operasikan\s+(?:pc|laptop|komputer)|kendalikan\s+(?:pc|laptop|layar)|klik\s+(?:menu|tab|link|video|hasil|pertama|kedua|ketiga)\s+.+)\b/i;
+    const multiStepDesktopRe = /\b(?:buka\s+(?:chrome|google\s+chrome|edge|notepad|kalkulator|calculator|excel|word|explorer|photoshop|illustrator|capcut|vscode|youtube)\s*(?:,|\s+(?:lalu|terus|dan|kemudian|trus))\s+.+|scroll\s+(?:ke\s+)?(?:bawah|atas|down|up)|buka\s+tab\s+baru|tutup\s+tab|tekan\s+(?:ctrl|alt|shift|win)\s*\+|operasikan\s+(?:pc|laptop|komputer)|kendalikan\s+(?:pc|laptop|layar)|klik\s+(?:menu|tab|link|video|hasil|pertama|kedua|ketiga)\s+.+)\b/i;
     const explicitPilotMatch = q.match(explicitPilotRe);
-    let routedToAutonomousPilot = false;
-    if (explicitPilotMatch && explicitPilotMatch[1].trim().length >= 3) {
+    let routedToAutonomousPilot = handledExcelDirect;
+    if (!handledExcelDirect && explicitPilotMatch && explicitPilotMatch[1].trim().length >= 3) {
       routedToAutonomousPilot = true;
       pushStep({
         title: 'OpenUltron Autonomous Pilot Loop (UI Automation)',
@@ -473,7 +531,7 @@
         args: { request: explicitPilotMatch[1].trim(), maxRounds: 6 },
         preview: `Menjalankan OpenUltron Autonomous Pilot (UI Automation + mouse/keyboard) untuk: "${explicitPilotMatch[1].trim().slice(0, 90)}".`
       });
-    } else if (multiStepDesktopRe.test(norm)) {
+    } else if (!handledExcelDirect && multiStepDesktopRe.test(norm)) {
       routedToAutonomousPilot = true;
       pushStep({
         title: 'OpenUltron Autonomous Pilot Loop (UI Automation)',
@@ -727,6 +785,15 @@
         requiresApproval: true,
         preview: `NOVA Pilot akan mengalihkan fokus ke jendela ${targetHint} (wajib persetujuan).`
       });
+    } else if (/\b(?:baca\s+layar|lihat\s+layar|analisis\s+layar|cek\s+layar|apa\s+(?:isi|yang\s+(?:ada|tampil|terlihat))\s+di\s+layar)\b/i.test(norm)) {
+      pushStep({
+        title: 'Analisis Visual Layar Nyata (Vision + UIA + OCR)',
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'vision.analyze',
+        args: { question: q },
+        preview: 'Mengambil screenshot layar saat ini + kontrol UIA lalu menganalisisnya menggunakan Gemini Vision (fallback WinRT OCR saat offline).'
+      });
     } else if (/\b(?:baca\s+teks\s+layar|ocr\s+layar|teks\s+di\s+layar)\b/i.test(norm)) {
       pushStep({
         title: 'Baca Teks Layar (OpenUltron WinRT OCR)',
@@ -758,7 +825,11 @@
     }
 
     // 5B. OpenJarvis Persistent BM25 Memory & Benchmark Tools
-    const memSaveMatch = q.match(/^(?:tolong\s+)?(?:ingat(?:\s+bahwa)?|simpan\s+ke\s+memori|catat\s+di\s+memori)\s*[:,-]?\s*(.+)$/i);
+    const isMemoryRecallQuery = /\b(?:cari\s+(?:di\s+)?memori|apa\s+yang\s+(?:kamu|anda|nova)\s+ingat|masih\s+ingat|ingat\s+(?:tentang|soal|pekerjaan|kerjaan|tugas|file|obrolan|percakapan|yang\s+tadi|tadi)|cek\s+memori|panggil\s+memori)\b/i.test(norm)
+      || /\bingat\b[\s\S]{0,40}\b(?:tadi|sebelumnya|kemarin|barusan|enggak|tidak|kan)\b/i.test(norm);
+    const memSaveMatch = !isMemoryRecallQuery
+      ? q.match(/^(?:tolong\s+)?(?:ingat(?:\s+bahwa)?|simpan\s+ke\s+memori|catat\s+di\s+memori)\s*[:,-]?\s*(.+)$/i)
+      : null;
     if (memSaveMatch && memSaveMatch[1].trim().length >= 3 && !/^(?:tentang|apa\s+yang|soal)\b/i.test(memSaveMatch[1].trim())) {
       pushStep({
         title: 'Simpan ke Memori Permanen (OpenJarvis BM25)',
@@ -768,14 +839,14 @@
         args: { text: memSaveMatch[1].trim(), category: 'user', source: 'chat' },
         preview: `Menyimpan fakta permanen ke OpenJarvis BM25 Memory Store: "${memSaveMatch[1].trim().slice(0, 80)}".`
       });
-    } else if (/\b(?:cari\s+(?:di\s+)?memori|apa\s+yang\s+kamu\s+ingat|ingat\s+tentang|cek\s+memori)\b/i.test(norm)) {
+    } else if (isMemoryRecallQuery) {
       pushStep({
-        title: 'Cari Memori Relevan (OpenJarvis Okapi BM25)',
+        title: 'Panggil Memori & Konteks Sebelumnya (OpenJarvis BM25)',
         agentRole: 'executor',
         target: 'desktop-companion',
         tool: 'memory.search',
-        args: { query: q, topK: 5 },
-        preview: 'Mencari fakta relevan di OpenJarvis Persistent Memory Store menggunakan Okapi BM25.'
+        args: { query: q, topK: 6 },
+        preview: 'Mencari memori permanen relevan di OpenJarvis BM25 Store serta konteks percakapan terbaru.'
       });
     }
 
@@ -1239,6 +1310,23 @@
       if (Array.isArray(data.allowedDirs) && data.allowedDirs.length) {
         lines.push(`- **Folder Sandbox Diizinkan:** \`${data.allowedDirs.join(', ')}\``);
       }
+      const diagRecs = [];
+      if (usedPct != null && usedPct >= 85) {
+        diagRecs.push(`RAM hampir penuh (${usedPct}% terpakai, sisa ${data.freeMemMB} MB) — tutup tab/aplikasi berat agar tidak swap ke disk.`);
+      } else if (usedPct != null && usedPct >= 65) {
+        diagRecs.push(`RAM cukup padat (${usedPct}% terpakai, tersisa ${data.freeMemMB} MB) — hindari membuka model lokal >3B bersamaan dengan aplikasi grafis berat.`);
+      } else if (usedPct != null) {
+        diagRecs.push(`Kapasitas RAM sehat (${usedPct}% terpakai, bebas ${data.freeMemMB} MB dari ${data.totalMemMB} MB).`);
+      }
+      if ((data.cpuCores || 0) <= 4) {
+        diagRecs.push(`CPU ${data.cpuCores} core/thread optimal dipasangkan dengan qwen2.5:1.5b untuk offline dan Gemini Flash untuk tugas berat.`);
+      }
+      if ((data.uptimeMinutes || 0) > 10080) {
+        diagRecs.push(`Uptime sudah ${Math.round(data.uptimeMinutes / 1440)} hari — pertimbangkan restart berkala agar performa Windows tetap segar.`);
+      }
+      if (diagRecs.length) {
+        lines.push(`- **Rekomendasi Cepat:** ${diagRecs.join(' ')}`);
+      }
       return lines.join('\n');
     }
 
@@ -1288,6 +1376,50 @@
 
     if (ev.tool === 'files.delete') {
       return `✅ **File Berhasil Dihapus:** \`${data?.path || ''}\`${ev.rollbackId ? ` · Rollback ID: \`${ev.rollbackId}\`` : ''}`;
+    }
+
+    if (ev.tool === 'emergency.stop') {
+      return `⛔ **Emergency Stop Aktif:** ${typeof rawOut === 'string' && rawOut.trim() ? rawOut.trim() : 'Seluruh eksekusi agen, NOVA Pilot, dan antrean tindakan telah dihentikan dengan aman.'}`;
+    }
+
+    if (ev.tool === 'vision.analyze' && data) {
+      const win = data.activeWindow ? `Jendela aktif: **${data.activeWindow}**` : '';
+      const eng = data.engine ? ` · Engine: \`${data.engine}\`` : '';
+      const model = data.model ? ` (\`${data.model}\`)` : '';
+      const bodyTxt = String(data.analysis || rawOut || '').trim();
+      return `👁️ **Analisis Layar Nyata**${eng}${model}\n${win ? win + '\n\n' : ''}${bodyTxt}`;
+    }
+
+    if (ev.tool === 'excel.write' && data) {
+      const cells = Array.isArray(data.verifiedCells) ? data.verifiedCells : [];
+      const rows = cells.map(c => `- **${c.address}**: \`${c.value}\`${c.formula && String(c.formula).startsWith('=') ? ` (rumus \`${c.formula}\`)` : ''}`).join('\n');
+      return `✅ **Microsoft Excel Terverifikasi (${data.workbook || 'Workbook'} · ${data.sheet || 'Sheet1'}):**\n${rows || rawOut}`;
+    }
+
+    if (ev.tool === 'excel.read' && data) {
+      const cells = Array.isArray(data.cells) ? data.cells : [];
+      const rows = cells.slice(0, 25).map(c => `- **${c.address}**: \`${c.value}\`${c.formula && String(c.formula).startsWith('=') ? ` (rumus \`${c.formula}\`)` : ''}`).join('\n');
+      return `✅ **Pembacaan Sel Excel (${data.workbook || 'Workbook'} · ${data.sheet || 'Sheet1'} · ${data.range || ''}):**\n${rows || 'Rentang kosong.'}`;
+    }
+
+    if (ev.tool === 'memory.search') {
+      const hits = Array.isArray(data) ? data : (Array.isArray(data?.hits) ? data.hits : []);
+      const recent = Array.isArray(data?.recentContext) ? data.recentContext : [];
+      const lines = ['🧠 **Memori & Konteks Sebelumnya (OpenJarvis BM25):**'];
+      if (hits.length) {
+        lines.push(...hits.map(h => `- ${h.text} ${h.score != null ? `(skor ${Number(h.score).toFixed(2)})` : ''}`));
+      }
+      if (recent.length) {
+        lines.push('', '**Konteks Percakapan Terbaru:**', ...recent.map(r => `- ${r}`));
+      }
+      if (!hits.length && !recent.length) {
+        lines.push('- Belum ada catatan pekerjaan tersimpan di memori permanen maupun sesi ini.');
+      }
+      return lines.join('\n');
+    }
+
+    if (ev.tool === 'memory.save') {
+      return `🧠 **Memori Permanen Disimpan:** ${typeof rawOut === 'string' && rawOut.trim() ? rawOut.trim() : (data?.text || 'Berhasil disimpan ke OpenJarvis BM25 Store.')}`;
     }
 
     if (ev.tool === 'apps.open') {

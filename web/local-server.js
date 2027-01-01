@@ -15,6 +15,26 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
+
+const LOCAL_BRIDGE_COOKIE = 'nova_local_bridge';
+const LOCAL_BRIDGE_CSRF = crypto.randomBytes(24).toString('hex');
+
+function parseCookieMap(cookieHeader) {
+  const map = {};
+  String(cookieHeader || '').split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx > 0) map[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
+  });
+  return map;
+}
+
+function safeTokenEq(a, b) {
+  if (!a || !b) return false;
+  const ba = crypto.createHash('sha256').update(String(a)).digest();
+  const bb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ba, bb);
+}
 
 const WEB_DIR = __dirname;
 const REPO_DIR = path.resolve(WEB_DIR, '..');
@@ -159,9 +179,11 @@ async function proxyToLocalCompanion(req, res, targetPath, activePort) {
   const hostHdr = String(req.headers.host || '').toLowerCase();
   const originHdr = String(req.headers.origin || '').toLowerCase();
   const sessionHdr = String(req.headers['x-nova-session'] || '').trim();
+  const csrfHdr = String(req.headers['x-nova-bridge-csrf'] || '').trim();
+  const cookies = parseCookieMap(req.headers.cookie);
 
-  // Strict same-origin + anti-CSRF + anti-DNS-rebinding guard:
-  // Only the local NOVA UI at http://127.0.0.1:<port> sending X-Nova-Session may use this bridge.
+  // Strict same-origin + anti-CSRF double-submit + anti-DNS-rebinding guard:
+  // Only the local NOVA UI at http://127.0.0.1:<port> with per-boot HttpOnly cookie + CSRF token + X-Nova-Session may use this bridge.
   if (hostHdr !== `${HOST}:${activePort}`) {
     return sendJson(res, 403, { ok: false, error: 'Host tidak diizinkan untuk bridge lokal.' });
   }
@@ -170,6 +192,9 @@ async function proxyToLocalCompanion(req, res, targetPath, activePort) {
   }
   if (!sessionHdr) {
     return sendJson(res, 403, { ok: false, error: 'Header X-Nova-Session wajib untuk bridge lokal.' });
+  }
+  if (!safeTokenEq(cookies[LOCAL_BRIDGE_COOKIE], LOCAL_BRIDGE_CSRF) || !safeTokenEq(csrfHdr, LOCAL_BRIDGE_CSRF)) {
+    return sendJson(res, 403, { ok: false, error: 'Token CSRF bridge lokal tidak valid. Muat ulang halaman NOVA AI.' });
   }
 
   const token = readLocalCompanionToken();
@@ -238,9 +263,10 @@ function createLocalWebServer({ port = PORT } = {}) {
         return;
       }
 
-      // Local-first status endpoint (zero secrets returned)
+      // Local-first status endpoint (issues per-boot HttpOnly double-submit CSRF cookie for /local-companion/*; zero external secrets returned)
       if (pathname === '/api/local-status') {
         const key = getApiKey(process.env);
+        res.setHeader('Set-Cookie', `${LOCAL_BRIDGE_COOKIE}=${LOCAL_BRIDGE_CSRF}; HttpOnly; SameSite=Strict; Path=/`);
         return sendJson(res, 200, {
           ok: true,
           localMode: true,
@@ -249,6 +275,7 @@ function createLocalWebServer({ port = PORT } = {}) {
           redisConfigured: hasRedis(process.env),
           companionUrl: 'http://127.0.0.1:47821',
           companionProxyPath: '/local-companion',
+          bridgeCsrf: LOCAL_BRIDGE_CSRF,
           ollamaUrl: 'http://127.0.0.1:11434',
           branch: 'feat/oss-openjarvis-openultron'
         });

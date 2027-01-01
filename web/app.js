@@ -2510,12 +2510,12 @@
     return out.slice(-maxTurns);
   }
 
-  async function runMainChatAgentFlow(q,origReq){
+  async function runMainChatAgentFlow(q,origReq,{allowLlmClassify=false}={}){
     const bridge=window.NOVA_AGENT_BRIDGE;
     if(!bridge||typeof bridge.detectIntent!=='function')return false;
     const conversationHistory=getRecentChatHistoryForAgent(8);
     const intent=bridge.detectIntent(q,conversationHistory);
-    if(!intent||!intent.shouldUseAgent)return false;
+    if((!intent||!intent.shouldUseAgent)&&!allowLlmClassify)return false;
 
     add($('messages'),'div',undefined,'user-msg').append(node('div',q));
     syncWelcomeMode();
@@ -2533,6 +2533,16 @@
           progressEl.textContent='NOVA Agent · Menjalankan '+step.tool+' ('+step.title+')…';
         }
       });
+      if(!turn.handled){
+        progressEl.remove();
+        const wrap=response.closest('.assistant-msg,.msg-group')||response.parentElement;
+        const prevUser=wrap&&wrap.previousElementSibling;
+        if(wrap)wrap.remove();
+        if(prevUser&&prevUser.classList.contains('user-msg'))prevUser.remove();
+        busy(false);
+        send({...origReq,_skipLlmAgentClassify:true});
+        return false;
+      }
       progressEl.remove();
 
       // Execution trace badges
@@ -2694,9 +2704,16 @@
       if(s.attachmentContext!==req.attachment)s.fileRef353='';
       sendSource353(req,q,previous);return;
     }
-    if(!req.action&&window.NOVA_AGENT_BRIDGE&&window.NOVA_AGENT_BRIDGE.detectIntent(q,getRecentChatHistoryForAgent(8))?.shouldUseAgent){
-      runMainChatAgentFlow(q,req);
-      return;
+    if(!req.action&&window.NOVA_AGENT_BRIDGE){
+      const fastIntent=window.NOVA_AGENT_BRIDGE.detectIntent(q,getRecentChatHistoryForAgent(8));
+      if(fastIntent&&fastIntent.shouldUseAgent){
+        runMainChatAgentFlow(q,req);
+        return;
+      }
+      if(!req._skipLlmAgentClassify&&typeof window.NOVA_AGENT_BRIDGE.shouldTryLlmIntent==='function'&&window.NOVA_AGENT_BRIDGE.shouldTryLlmIntent(q)){
+        runMainChatAgentFlow(q,req,{allowLlmClassify:true});
+        return;
+      }
     }
     const localRoute=!req.action&&window.NOVA_AGENT_BRIDGE&&typeof window.NOVA_AGENT_BRIDGE.shouldUseLocalOllamaChat==='function'
       ? window.NOVA_AGENT_BRIDGE.shouldUseLocalOllamaChat()

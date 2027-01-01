@@ -15,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
+const { getNativeWorker } = require('./native/worker-client');
 
 const SAFE_KEYS = Object.freeze({
   ENTER: '{ENTER}',
@@ -251,6 +252,12 @@ async function getForegroundWindowInfo({ signal, registerChild, execPsFn = runPs
   if (os.platform() !== 'win32' && execPsFn === runPs) {
     return { pid: 0, title: '', processName: '' };
   }
+  if (execPsFn === runPs && os.platform() === 'win32') {
+    try {
+      const r = await getNativeWorker().call('foreground', {}, { timeoutMs: 4000 });
+      return r.data || { pid: 0, title: '', processName: '' };
+    } catch (e) {}
+  }
   const ps = [
     "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class NovaWin { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); }' -ErrorAction SilentlyContinue;",
     '$h = [NovaWin]::GetForegroundWindow();',
@@ -272,6 +279,19 @@ async function inspectScreen({ signal, registerChild, execPsFn = runPs } = {}) {
       output: 'Platform non-Windows (mode ringkas — UI Automation Windows tidak aktif di Linux/macOS).',
       data: { windows: [], foreground: { pid: 0, title: '', processName: '' } }
     };
+  }
+  if (execPsFn === runPs && os.platform() === 'win32') {
+    try {
+      const r = await getNativeWorker().call('windows', {}, { timeoutMs: 5000 });
+      const windows = Array.isArray(r.data?.windows) ? r.data.windows : [];
+      const foreground = r.data?.foreground || { pid: 0, title: '', processName: '' };
+      return {
+        ok: true,
+        tool: 'pilot.inspectScreen',
+        output: `Jendela aktif: "${foreground.title || '-'}" (PID ${foreground.pid || 0}). Total jendela terdeteksi: ${windows.length}.`,
+        data: { windows, foreground, nativeMs: r.ms }
+      };
+    } catch (e) {}
   }
   const ps = `Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | Select-Object -First 20 @{Name='pid';Expression={$_.Id}}, @{Name='processName';Expression={$_.ProcessName}}, @{Name='title';Expression={$_.MainWindowTitle}} | ConvertTo-Json -Compress`;
   const [raw, foreground] = await Promise.all([
@@ -297,9 +317,19 @@ async function captureScreenshot(security, { signal, execPsFn = runPs } = {}) {
   if (!security.config.pilotEnabled) {
     throw new Error('NOVA Pilot belum diaktifkan. Aktifkan "pilotEnabled": true di ~/.nova-companion/config.json dengan izin Anda.');
   }
-  const filename = 'screen-' + Date.now() + '.png';
+  const filename = 'screen-' + Date.now() + '.jpg';
   const outPath = path.join(security.capturesDir, filename);
-  const safeOut = escapePsSingle(outPath);
+  if (execPsFn === runPs && os.platform() === 'win32') {
+    const r = await getNativeWorker().call('screenshot_b64', { maxWidth: 1920, savePath: outPath }, { timeoutMs: 8000 });
+    return {
+      ok: true,
+      tool: 'pilot.screenshot',
+      output: `Screenshot verifikasi visual tersimpan aman di ${outPath} (${r.ms}ms).`,
+      data: { path: outPath, filePath: outPath, filename, screenHash: r.data?.screenHash || '', nativeMs: r.ms }
+    };
+  }
+  const pngOut = path.join(security.capturesDir, 'screen-' + Date.now() + '.png');
+  const safeOut = escapePsSingle(pngOut);
   const ps = [
     'Add-Type -AssemblyName System.Windows.Forms,System.Drawing;',
     '$b = [System.Windows.Forms.SystemInformation]::VirtualScreen;',
@@ -313,8 +343,8 @@ async function captureScreenshot(security, { signal, execPsFn = runPs } = {}) {
   return {
     ok: true,
     tool: 'pilot.screenshot',
-    output: `Screenshot verifikasi visual tersimpan aman di ${outPath}.`,
-    data: { path: outPath, filename }
+    output: `Screenshot verifikasi visual tersimpan aman di ${pngOut}.`,
+    data: { path: pngOut, filePath: pngOut, filename: path.basename(pngOut) }
   };
 }
 
@@ -451,6 +481,19 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
   const registerChild = security.registerChildProcess;
 
   if (norm.kind === 'focus_window') {
+    if (execPsFn === runPs && !getForegroundFn && os.platform() === 'win32') {
+      const r = await getNativeWorker().call('focus_window', {
+        expectedPid: norm.expectedPid || 0,
+        targetWindowTitle: norm.targetWindowTitle
+      }, { timeoutMs: 6000 });
+      const fg = r.data;
+      return {
+        ok: true,
+        tool: 'pilot.action',
+        output: `Fokus jendela dialihkan dan diverifikasi pada "${fg.title}" (PID ${fg.pid}, ${r.ms}ms).`,
+        data: { kind: norm.kind, title: fg.title, pid: fg.pid, processName: fg.processName, nativeMs: r.ms, verifiedAtExecution: true }
+      };
+    }
     const safeTitle = escapePsSingle(norm.targetWindowTitle);
     const ps = `$ws = New-Object -ComObject WScript.Shell; $ok = $ws.AppActivate('${safeTitle}'); if (-not $ok) { Write-Error 'Jendela target tidak ditemukan'; exit 2 }`;
     await execPsFn(ps, { timeout: 5000, signal, registerChild });
@@ -498,6 +541,21 @@ async function focusApprovedPidWindow(expectedPid, { signal, registerChild, exec
 }
 
   if (norm.kind === 'type_text') {
+    if (execPsFn === runPs && !getForegroundFn && os.platform() === 'win32') {
+      const r = await getNativeWorker().call('type_text', {
+        text: norm.actualText,
+        expectedPid: norm.expectedPid,
+        targetWindowTitle: norm.targetWindowTitle,
+        autoFocus: Boolean(args.autoFocus)
+      }, { timeoutMs: 8000 });
+      const d = r.data;
+      return {
+        ok: true,
+        tool: 'pilot.action',
+        output: `Teks aktual "${norm.actualText}" (${norm.actualText.length} karakter) dikirim & terverifikasi ke "${d.title}" (PID ${d.pid}, ${r.ms}ms).`,
+        data: { kind: norm.kind, actualText: norm.actualText, length: norm.actualText.length, targetPid: d.pid, targetTitle: d.title, nativeMs: r.ms, verifiedPreExec: true, verifiedAtExecution: true }
+      };
+    }
     if (args.autoFocus === true && !getForegroundFn) {
       await focusApprovedPidWindow(norm.expectedPid, { signal, registerChild, execPsFn });
     }
@@ -533,6 +591,29 @@ async function focusApprovedPidWindow(expectedPid, { signal, registerChild, exec
   }
 
   if (norm.kind === 'press_key') {
+    if (execPsFn === runPs && !getForegroundFn && os.platform() === 'win32') {
+      if (args.autoFocus === true) {
+        await getNativeWorker().call('focus_window', { expectedPid: norm.expectedPid, targetWindowTitle: norm.targetWindowTitle }, { timeoutMs: 6000 });
+      }
+      const fg = await verifyForegroundTarget(norm, { signal, registerChild, requireBoth: true });
+      const keyMap = { ENTER: 'enter', TAB: 'tab', ESC: 'esc', UP: 'up', DOWN: 'down', PGUP: 'pageup', PGDN: 'pagedown' };
+      const r = await getNativeWorker().call('press_keys', { keys: keyMap[norm.actualKey] || norm.actualKey.toLowerCase() }, { timeoutMs: 5000 });
+      return {
+        ok: true,
+        tool: 'pilot.action',
+        output: `Tombol aman ${norm.actualKey} (${norm.sendKeysToken}) dikirim & terverifikasi ke "${fg.title}" (PID ${fg.pid}, ${r.ms}ms).`,
+        data: {
+          kind: norm.kind,
+          key: norm.actualKey,
+          sendKeysToken: norm.sendKeysToken,
+          targetPid: fg.pid,
+          targetTitle: fg.title,
+          nativeMs: r.ms,
+          verifiedPreExec: true,
+          verifiedAtExecution: true
+        }
+      };
+    }
     if (args.autoFocus === true && !getForegroundFn) {
       await focusApprovedPidWindow(norm.expectedPid, { signal, registerChild, execPsFn });
     }
@@ -612,6 +693,16 @@ async function focusApprovedPidWindow(expectedPid, { signal, registerChild, exec
   }
 
   if (norm.kind === 'mouse_move') {
+    if (execPsFn === runPs && os.platform() === 'win32') {
+      const r = await getNativeWorker().call('mouse_move', { x: norm.x, y: norm.y, steps: norm.steps }, { timeoutMs: 6000 });
+      const p = r.data;
+      return {
+        ok: true,
+        tool: 'pilot.action',
+        output: `Kursor mouse berhasil digeser mulus ke (${p.actualX}, ${p.actualY}) di atas jendela ${p.pointProcess || 'desktop'} (PID ${p.pointPid}, ${r.ms}ms, DPI-aware=true).`,
+        data: { kind: 'mouse_move', x: p.actualX, y: p.actualY, pointPid: p.pointPid, pointProcess: p.pointProcess, dpiAware: true, nativeMs: r.ms, verifiedAtExecution: true }
+      };
+    }
     const blockedArr = [...BLOCKED_TARGET_PROCESSES].map(p => `'${p}'`).join(',');
     const ps = [
       "Add-Type -AssemblyName System.Windows.Forms;",
@@ -677,6 +768,26 @@ async function focusApprovedPidWindow(expectedPid, { signal, registerChild, exec
   }
 
   if (norm.kind === 'window_control') {
+    if (execPsFn === runPs && os.platform() === 'win32') {
+      const r = await getNativeWorker().call('window_control', {
+        winAction: norm.winAction,
+        expectedPid: norm.expectedPid,
+        targetWindowTitle: norm.targetWindowTitle
+      }, { timeoutMs: 8000 });
+      const p = r.data;
+      const doneLabel = {
+        close: 'ditutup (klik ✕)',
+        minimize: 'dikecilkan / minimize (klik —)',
+        maximize: 'diperbesar / maximize (klik □)',
+        restore: 'dikembalikan ke ukuran jendela normal / restore (klik ❐)'
+      }[norm.winAction];
+      return {
+        ok: true,
+        tool: 'pilot.action',
+        output: `Kursor digeser mulus ke (${p.buttonX}, ${p.buttonY}) dan jendela "${p.title}" (${p.processName}, PID ${p.pid}) berhasil ${doneLabel} (${r.ms}ms).`,
+        data: { kind: 'window_control', winAction: norm.winAction, nativeMs: r.ms, ...p }
+      };
+    }
     const blockedArr = [...BLOCKED_TARGET_PROCESSES].map(p => `'${p}'`).join(',');
     const safeTitle = escapePsSingle(norm.targetWindowTitle);
     const safeProc = escapePsSingle(norm.expectedProcessName || '');
@@ -761,7 +872,7 @@ async function readScreenText(security, { signal, registerChild, imagePath = '' 
       throw new Error('NOVA Pilot belum diaktifkan (pilotEnabled=false). Aktifkan izin Pilot terlebih dahulu untuk membaca teks layar.');
     }
     const shot = await captureScreenshot(security, { signal, registerChild });
-    targetPath = shot.data.filePath;
+    targetPath = shot.data.filePath || shot.data.path;
     cleanupTemp = true;
   }
 
