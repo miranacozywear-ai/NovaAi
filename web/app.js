@@ -2645,6 +2645,47 @@
     return true;
   }
 
+  async function runMainChatLocalOllamaFlow(q,localRoute){
+    const bridge=window.NOVA_AGENT_BRIDGE;
+    const conversationHistory=getRecentChatHistoryForAgent(6);
+    const msg=add($('messages'),'div',undefined,'user-msg');
+    syncWelcomeMode();
+    add(msg,'div',q);
+    $('question').value='';resize();clearAttachment();
+    busy(true);
+    const {response}=assistant();
+    const progressEl=document.createElement('div');
+    progressEl.className='hint';
+    progressEl.textContent='Memproses dengan Ollama lokal… ('+(localRoute?.label||'Local-First')+')';
+    response.append(progressEl);
+    scrollBottom();
+    try{
+      const res=await bridge.chatViaOllama(q,conversationHistory);
+      progressEl.remove();
+      const traceBar=document.createElement('div');
+      traceBar.className='nova-agent-trace';
+      traceBar.style.cssText='display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px 0;';
+      const pill=document.createElement('span');
+      pill.style.cssText='font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--ok-bg);color:var(--ok-ink);border:1px solid var(--border-strong);';
+      pill.textContent='Ollama Lokal · '+(res.model||'qwen2.5:1.5b')+' ('+res.ms+'ms)';
+      traceBar.append(pill);
+      response.append(traceBar);
+      renderAgentTextBlock(response,res.text||'Ollama tidak mengembalikan teks jawaban.');
+      if(localRoute?.reason==='local-no-gemini-key'){
+        add(response,'p','Info: Mode lokal memakai Ollama. Untuk mengaktifkan Gemini Cloud API di server lokal, isi GEMINI_API_KEY di file web/.env.local lalu restart NOVA Local Server.','hint');
+      }
+    }catch(err){
+      progressEl.remove();
+      add(response,'p','❌ Gagal memproses lewat Ollama lokal: '+String(err?.message||err),'summary');
+      button(response,'Buka Perangkat & PC',()=>bridge.openHubTab('device'),'ghost');
+    }finally{
+      busy(false);
+      saveThread();
+      scrollBottom();
+    }
+    return true;
+  }
+
   function send(req){
     if(s.busy||s.readingFile)return;
     const q=String(req.question||'').trim();if(!q)return;req.question=q;noteQuestion(q);
@@ -2655,6 +2696,13 @@
     }
     if(!req.action&&window.NOVA_AGENT_BRIDGE&&window.NOVA_AGENT_BRIDGE.detectIntent(q,getRecentChatHistoryForAgent(8))?.shouldUseAgent){
       runMainChatAgentFlow(q,req);
+      return;
+    }
+    const localRoute=!req.action&&window.NOVA_AGENT_BRIDGE&&typeof window.NOVA_AGENT_BRIDGE.shouldUseLocalOllamaChat==='function'
+      ? window.NOVA_AGENT_BRIDGE.shouldUseLocalOllamaChat()
+      : null;
+    if(localRoute&&localRoute.useLocal){
+      runMainChatLocalOllamaFlow(q,localRoute);
       return;
     }
     if(/^peta struktur database[?!.]?$/i.test(q)){

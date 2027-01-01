@@ -505,8 +505,8 @@
     }
 
     // 5B. OpenJarvis Persistent BM25 Memory & Benchmark Tools
-    const memSaveMatch = q.match(/^(?:tolong\s+)?(?:ingat\s+bahwa|simpan\s+ke\s+memori|catat\s+di\s+memori)\s*[:,-]?\s*(.+)$/i);
-    if (memSaveMatch && memSaveMatch[1].trim().length >= 3) {
+    const memSaveMatch = q.match(/^(?:tolong\s+)?(?:ingat(?:\s+bahwa)?|simpan\s+ke\s+memori|catat\s+di\s+memori)\s*[:,-]?\s*(.+)$/i);
+    if (memSaveMatch && memSaveMatch[1].trim().length >= 3 && !/^(?:tentang|apa\s+yang|soal)\b/i.test(memSaveMatch[1].trim())) {
       pushStep({
         title: 'Simpan ke Memori Permanen (OpenJarvis BM25)',
         agentRole: 'executor',

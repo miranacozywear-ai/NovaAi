@@ -41,6 +41,7 @@
     networkDiag: null,
     networkOptResult: null,
     authStatus: null,
+    localStatus: null,
     schedules: [],
     audit: [],
     memories: loadMemories(),
@@ -122,6 +123,20 @@
       }
     } catch (e) {}
     return state.authStatus;
+  }
+
+  async function refreshLocalStatus() {
+    try {
+      const host = String(window.location.hostname || '').toLowerCase();
+      if (host !== '127.0.0.1' && host !== 'localhost') return null;
+      const resp = await fetch('/api/local-status', { method: 'GET', credentials: 'same-origin' });
+      const json = await resp.json().catch(() => null);
+      if (resp.ok && json && json.ok) {
+        state.localStatus = json;
+        return json;
+      }
+    } catch (e) {}
+    return state.localStatus;
   }
 
   async function loginServerAuth(passcode) {
@@ -1229,11 +1244,13 @@
       getStatus() {
         return {
           companionConnected: Boolean(state.companionConnected),
+          companionAutoConnect: Boolean(state.companionAutoConnect),
           companionHalted: Boolean(state.companionHalted),
           aborted: Boolean(state.aborted),
           policy: state.policy,
           lnaPermission: state.lnaPermission,
           authStatus: state.authStatus,
+          localStatus: state.localStatus,
           diagnostics: state.diagnostics ? {
             hostname: state.diagnostics.hostname,
             cpuModel: state.diagnostics.cpuModel,
@@ -1244,6 +1261,56 @@
             ollamaRunning: Boolean(state.diagnostics.ollama?.running),
             ollamaModels: state.diagnostics.ollama?.models || []
           } : null
+        };
+      },
+      async reconnectCompanion() {
+        return refreshCompanion(true);
+      },
+      shouldUseLocalOllamaChat() {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (state.policy === 'offline-local' || state.policy === 'local-only') {
+          return { useLocal: true, reason: 'offline-local', label: 'Mode Offline Lokal Saja (Privasi · Tanpa Cloud)' };
+        }
+        if (offline) {
+          return { useLocal: true, reason: 'offline', label: 'Mode Offline (Ollama Lokal)' };
+        }
+        if (state.policy === 'local-first' && state.companionConnected && state.diagnostics?.ollama?.running) {
+          return { useLocal: true, reason: 'local-first', label: 'Prioritas Lokal (Ollama)' };
+        }
+        if (state.localStatus && state.localStatus.localMode && !state.localStatus.geminiConfigured && state.companionConnected) {
+          return { useLocal: true, reason: 'local-no-gemini-key', label: 'Ollama Lokal (GEMINI_API_KEY belum diisi di web/.env.local)' };
+        }
+        return { useLocal: false, reason: 'cloud' };
+      },
+      async chatViaOllama(prompt, conversationHistory = []) {
+        if (!state.companionConnected) {
+          await refreshCompanion(true);
+        }
+        if (!state.companionConnected) {
+          throw new Error('Desktop Companion belum terhubung. Pastikan NOVA Desktop Companion berjalan di 127.0.0.1:47821.');
+        }
+        const t0 = Date.now();
+        let memHints = '';
+        try {
+          const m = await apiCompanion('/api/memory/search', { method: 'POST', body: { query: String(prompt || '').slice(0, 200), topK: 3 } });
+          if (Array.isArray(m.data) && m.data.length) {
+            memHints = '\nMemori lokal relevan:\n' + m.data.map(x => '- ' + x.text).join('\n');
+          }
+        } catch (e) {}
+        const hist = Array.isArray(conversationHistory) && conversationHistory.length
+          ? '\nRiwayat singkat:\n' + conversationHistory.slice(-4).map(h => `${h.role === 'user' ? 'Pengguna' : 'NOVA'}: ${String(h.text || '').slice(0, 220)}`).join('\n')
+          : '';
+        const sys = 'Kamu adalah NOVA AI, asisten personal otonom milik Adam Putra Aryadi yang berjalan secara lokal (local-first) di Windows menggunakan Ollama. Jawab dalam bahasa Indonesia yang ramah, ringkas, akurat, dan jujur. Jangan mengarang fakta.' + memHints;
+        const fullPrompt = hist ? `${hist}\n\nPertanyaan terbaru:\n${prompt}` : String(prompt || '');
+        const r = await apiCompanion('/api/ollama/chat', {
+          method: 'POST',
+          body: { prompt: fullPrompt, system: sys }
+        });
+        return {
+          ok: true,
+          text: String(r.data?.text || r.output || '').trim(),
+          model: r.data?.model || 'qwen2.5:1.5b',
+          ms: Date.now() - t0
         };
       },
       openHubTab(tabName) {
@@ -1444,6 +1511,18 @@
     injectEntryButtons();
     probeLocalNetworkPermission();
     refreshAuthStatus();
+    refreshLocalStatus();
     refreshCompanion(true);
+
+    // Lightweight auto-reconnect watchdog: reconnects automatically via persistent HttpOnly cookie
+    // when Desktop Companion starts/restarts or network returns, without re-entering token.
+    const trySilentReconnect = () => {
+      if (!document.hidden && !state.companionConnected) {
+        refreshCompanion(true);
+      }
+    };
+    window.addEventListener('online', trySilentReconnect);
+    document.addEventListener('visibilitychange', trySilentReconnect);
+    setInterval(trySilentReconnect, 12000);
   });
 })();
