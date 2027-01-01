@@ -1270,6 +1270,145 @@
     }
   }
 
+  function showFloatingVoiceApproval(steps, bridge) {
+    const existing = document.getElementById('novaVoiceApprovalStack');
+    if (existing) existing.remove();
+    if (!Array.isArray(steps) || !steps.length) return;
+
+    const stack = document.createElement('div');
+    stack.id = 'novaVoiceApprovalStack';
+    stack.setAttribute('role', 'dialog');
+    stack.setAttribute('aria-label', 'Konfirmasi Aksi NOVA AI');
+    stack.style.cssText = [
+      'position:fixed',
+      'left:50%',
+      'bottom:118px',
+      'transform:translateX(-50%)',
+      'width:min(520px, calc(100vw - 28px))',
+      'z-index:99999',
+      'display:flex',
+      'flex-direction:column',
+      'gap:10px',
+      'pointer-events:auto'
+    ].join(';');
+
+    steps.forEach((step) => {
+      const card = document.createElement('div');
+      card.className = 'nova-voice-approval-card';
+      card.style.cssText = [
+        'background:rgba(255,255,255,0.96)',
+        'backdrop-filter:blur(16px)',
+        'border:1px solid rgba(124,92,255,0.32)',
+        'box-shadow:0 16px 42px rgba(36,28,74,0.18)',
+        'border-radius:16px',
+        'padding:14px 16px',
+        'color:#1e1b2e',
+        'font-family:inherit'
+      ].join(';');
+
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;';
+      const title = document.createElement('div');
+      title.style.cssText = 'font-weight:700;font-size:13.5px;color:#312e81;';
+      title.textContent = '🔐 Konfirmasi Aksi · ' + String(step.title || step.tool);
+      const badge = document.createElement('span');
+      badge.style.cssText = 'font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:#eef2ff;color:#4338ca;';
+      badge.textContent = String(step.tool || 'tool');
+      head.append(title, badge);
+
+      const desc = document.createElement('div');
+      desc.style.cssText = 'font-size:12.5px;line-height:1.45;color:#374151;margin-bottom:10px;';
+      desc.textContent = String(step.preview || 'Memerlukan persetujuan Anda sebelum dieksekusi.');
+      card.append(head, desc);
+
+      if (step.tool === 'files.write' && step.args && step.args.content) {
+        const pre = document.createElement('pre');
+        pre.style.cssText = 'max-height:120px;overflow:auto;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;font-size:11.5px;white-space:pre-wrap;margin:0 0 10px 0;color:#1e293b;';
+        pre.textContent = String(step.args.content).slice(0, 900);
+        card.append(pre);
+      }
+
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;';
+
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.textContent = 'Setujui & Jalankan';
+      okBtn.style.cssText = 'cursor:pointer;border:none;border-radius:10px;padding:8px 14px;font-size:12.5px;font-weight:600;background:#6d5dfc;color:#fff;';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = 'Batalkan';
+      cancelBtn.style.cssText = 'cursor:pointer;border:1px solid #cbd5e1;border-radius:10px;padding:8px 14px;font-size:12.5px;font-weight:600;background:#fff;color:#334155;';
+
+      const cleanupIfEmpty = () => {
+        if (!stack.children.length) stack.remove();
+      };
+
+      okBtn.addEventListener('click', async () => {
+        okBtn.disabled = true;
+        cancelBtn.disabled = true;
+        okBtn.textContent = 'Menjalankan…';
+        try {
+          const res = await bridge.approveAndExecuteStep(step);
+          card.innerHTML = '';
+          card.style.borderColor = res.ok ? 'rgba(16,185,129,0.45)' : 'rgba(239,68,68,0.45)';
+          const status = document.createElement('div');
+          status.style.cssText = 'font-size:12.5px;line-height:1.45;white-space:pre-wrap;color:' + (res.ok ? '#065f46' : '#991b1b') + ';';
+          status.textContent = res.formatted || (res.ok ? '✅ Berhasil dieksekusi.' : ('❌ Gagal: ' + res.error));
+          const foot = document.createElement('div');
+          foot.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
+          if (res.rollbackId) {
+            const rbBtn = document.createElement('button');
+            rbBtn.type = 'button';
+            rbBtn.textContent = 'Rollback';
+            rbBtn.style.cssText = 'cursor:pointer;border:1px solid #cbd5e1;border-radius:8px;padding:5px 10px;font-size:12px;background:#fff;color:#334155;';
+            rbBtn.addEventListener('click', async () => {
+              rbBtn.disabled = true;
+              rbBtn.textContent = 'Mengembalikan…';
+              try {
+                await bridge.rollbackAction(res.rollbackId);
+                status.textContent = '↩️ Rollback berhasil — perubahan dibatalkan.';
+                rbBtn.remove();
+              } catch (e) {
+                rbBtn.disabled = false;
+                rbBtn.textContent = 'Rollback Gagal';
+              }
+            });
+            foot.append(rbBtn);
+          }
+          const closeBtn = document.createElement('button');
+          closeBtn.type = 'button';
+          closeBtn.textContent = 'Tutup';
+          closeBtn.style.cssText = 'cursor:pointer;border:1px solid #cbd5e1;border-radius:8px;padding:5px 10px;font-size:12px;background:#fff;color:#334155;';
+          closeBtn.addEventListener('click', () => { card.remove(); cleanupIfEmpty(); });
+          foot.append(closeBtn);
+          card.append(status, foot);
+          window.dispatchEvent(new CustomEvent('nova-voice-approval-done', { detail: { step, res } }));
+          if (res.ok && !res.rollbackId) {
+            setTimeout(() => { card.remove(); cleanupIfEmpty(); }, 6000);
+          }
+        } catch (err) {
+          okBtn.disabled = false;
+          cancelBtn.disabled = false;
+          okBtn.textContent = 'Coba Lagi';
+          desc.textContent = '❌ Gagal: ' + String(err?.message || err);
+        }
+      });
+
+      cancelBtn.addEventListener('click', () => {
+        card.remove();
+        cleanupIfEmpty();
+      });
+
+      row.append(okBtn, cancelBtn);
+      card.append(row);
+      stack.append(card);
+    });
+
+    document.body.append(stack);
+  }
+
   function buildAgentBridge() {
     return {
       getStatus() {
@@ -1524,10 +1663,14 @@
         if (turn.blockedByEmergencyStop) {
           return { ok: false, blockedByEmergencyStop: true, message: 'Emergency Stop sedang aktif.' };
         }
+        if (turn.awaitingApproval && Array.isArray(turn.pendingApprovalSteps) && turn.pendingApprovalSteps.length) {
+          showFloatingVoiceApproval(turn.pendingApprovalSteps, this);
+        }
         return {
           ok: turn.ok,
           verified: turn.verified,
           awaitingApproval: turn.awaitingApproval,
+          approvalCardDisplayedOnScreen: Boolean(turn.awaitingApproval && turn.pendingApprovalSteps.length),
           evidence: turn.evidence,
           pendingApprovalSteps: turn.pendingApprovalSteps.map(s => ({ title: s.title, tool: s.tool, preview: s.preview })),
           summary: turn.summary
