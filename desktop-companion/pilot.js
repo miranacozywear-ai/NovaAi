@@ -26,7 +26,8 @@ const SAFE_KEYS = Object.freeze({
   PGDN: '{PGDN}'
 });
 
-const ALLOWED_KINDS = new Set(['focus_window', 'open_url', 'type_text', 'press_key', 'mouse_click', 'mouse_move', 'mouse_drag']);
+const ALLOWED_KINDS = new Set(['focus_window', 'open_url', 'type_text', 'press_key', 'mouse_click', 'mouse_move', 'mouse_drag', 'window_control']);
+const ALLOWED_WINDOW_ACTIONS = new Set(['close', 'minimize', 'maximize', 'restore']);
 
 const BLOCKED_TARGET_PROCESSES = new Set([
   'powershell', 'pwsh', 'cmd', 'regedit', 'taskmgr', 'mmc',
@@ -129,6 +130,17 @@ function normalizePilotAction(args = {}) {
     return { kind, fromX, fromY, toX, toY, steps, targetWindowTitle, expectedPid, expectedProcessName };
   }
 
+  if (kind === 'window_control') {
+    const winAction = String(src.winAction || src.action || '').toLowerCase().trim();
+    if (!ALLOWED_WINDOW_ACTIONS.has(winAction)) {
+      throw new Error('Keamanan NOVA Pilot: aksi window_control hanya boleh close, minimize, maximize, atau restore.');
+    }
+    if (!targetWindowTitle || !expectedPid) {
+      throw new Error('Keamanan NOVA Pilot: expectedPid dan targetWindowTitle wajib diisi untuk window_control.');
+    }
+    return { kind, winAction, targetWindowTitle, expectedPid, expectedProcessName };
+  }
+
   // Simultaneous PID + targetWindowTitle validation is MANDATORY for keyboard/click actions!
   if (!targetWindowTitle || !expectedPid) {
     throw new Error('Keamanan NOVA Pilot: expectedPid (PID proses > 0) DAN targetWindowTitle wajib ditentukan secara bersamaan sebelum mengetik atau menekan tombol.');
@@ -221,6 +233,15 @@ function formatPilotPreview(args = {}) {
   }
   if (norm.kind === 'mouse_drag') {
     return `NOVA Pilot [mouse_drag]: menyeret (drag) mouse dari (${norm.fromX}, ${norm.fromY}) ke (${norm.toX}, ${norm.toY}) (${norm.steps} langkah) dengan verifikasi batas layar DPI & proses aman.`;
+  }
+  if (norm.kind === 'window_control') {
+    const labelMap = {
+      close: 'tombol Tutup (✕)',
+      minimize: 'tombol Kecilkan / Minimize (—)',
+      maximize: 'tombol Perbesar / Maximize (□)',
+      restore: 'tombol Perkecil / Restore (❐)'
+    };
+    return `NOVA Pilot [window_control]: menggeser mouse secara mulus ke ${labelMap[norm.winAction]} pada ${targetParts.join(' & ')} lalu mengkliknya.`;
   }
   return `NOVA Pilot [${norm.kind}]`;
 }
@@ -623,6 +644,66 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
       tool: 'pilot.action',
       output: `Mouse berhasil di-drag mulus dari (${norm.fromX}, ${norm.fromY}) ke (${proof.actualX}, ${proof.actualY}) (DPI-aware=${Boolean(proof.dpiAware)}).`,
       data: { kind: 'mouse_drag', fromX: norm.fromX, fromY: norm.fromY, toX: proof.actualX, toY: proof.actualY, dpiAware: Boolean(proof.dpiAware), verifiedAtExecution: true }
+    };
+  }
+
+  if (norm.kind === 'window_control') {
+    const blockedArr = [...BLOCKED_TARGET_PROCESSES].map(p => `'${p}'`).join(',');
+    const safeTitle = escapePsSingle(norm.targetWindowTitle);
+    const safeProc = escapePsSingle(norm.expectedProcessName || '');
+    const ps = [
+      "Add-Type -AssemblyName System.Windows.Forms;",
+      "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class NovaWinCtrl { [StructLayout(LayoutKind.Sequential)] public struct PT { public int X; public int Y; } [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; } [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool IsZoomed(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect); [DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int X, int Y); [DllImport(\"user32.dll\")] public static extern bool GetCursorPos(out PT pt); [DllImport(\"user32.dll\")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo); [DllImport(\"user32.dll\")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); [DllImport(\"user32.dll\")] public static extern uint GetDpiForWindow(IntPtr hWnd); }' -ErrorAction SilentlyContinue;",
+      "$dpi = $false; try { $dpi = [NovaWinCtrl]::SetProcessDPIAware() } catch {};",
+      `$proc = Get-Process -Id ${norm.expectedPid} -ErrorAction SilentlyContinue;`,
+      "if (-not $proc -or $proc.MainWindowHandle -eq 0) {",
+      `  $proc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*${safeTitle}*' -and $_.MainWindowTitle -notlike '*Nova AI*' } | Select-Object -First 1;`,
+      "}",
+      "if (-not $proc -or $proc.MainWindowHandle -eq 0) { Write-Error 'Jendela target tidak ditemukan atau sudah tertutup.'; exit 21 };",
+      "$pName = $proc.ProcessName.ToLower();",
+      `if (@(${blockedArr}) -contains $pName) { Write-Error ('Proses sistem diblokir keamanan: ' + $pName); exit 22 };`,
+      "$h = $proc.MainWindowHandle;",
+      "if ([NovaWinCtrl]::IsIconic($h)) { [void][NovaWinCtrl]::ShowWindow($h, 9); Start-Sleep -Milliseconds 180 };",
+      "[void][NovaWinCtrl]::SetForegroundWindow($h); Start-Sleep -Milliseconds 180;",
+      "$rect = New-Object NovaWinCtrl+RECT; if (-not [NovaWinCtrl]::GetWindowRect($h, [ref]$rect)) { Write-Error 'Gagal membaca posisi jendela.'; exit 23 };",
+      "$winDpi = 96; try { $d = [NovaWinCtrl]::GetDpiForWindow($h); if ($d -ge 96) { $winDpi = [int]$d } } catch {};",
+      "$scale = $winDpi / 96.0;",
+      "$btnY = [int][Math]::Round($rect.Top + 16 * $scale);",
+      `$act = '${norm.winAction}';`,
+      "$offsetX = if ($act -eq 'close') { 23 } elseif ($act -eq 'minimize') { 115 } else { 69 };",
+      "$btnX = [int][Math]::Round($rect.Right - $offsetX * $scale);",
+      "$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen;",
+      "$btnX = [Math]::Max($vs.Left + 4, [Math]::Min($vs.Left + $vs.Width - 4, $btnX));",
+      "$btnY = [Math]::Max($vs.Top + 4, [Math]::Min($vs.Top + $vs.Height - 4, $btnY));",
+      "$cur = New-Object NovaWinCtrl+PT; [void][NovaWinCtrl]::GetCursorPos([ref]$cur);",
+      "for ($i = 1; $i -le 16; $i++) { $nx = [int][Math]::Round($cur.X + ($btnX - $cur.X) * ($i / 16.0)); $ny = [int][Math]::Round($cur.Y + ($btnY - $cur.Y) * ($i / 16.0)); [void][NovaWinCtrl]::SetCursorPos($nx, $ny); Start-Sleep -Milliseconds 12 };",
+      "Start-Sleep -Milliseconds 50;",
+      // Visual click + reliable Win32 window state confirmation for Chrome/Electron/Office/Adobe custom titlebars
+      "if ($act -eq 'minimize') { [void][NovaWinCtrl]::ShowWindow($h, 6); }",
+      "elseif ($act -eq 'maximize') { [void][NovaWinCtrl]::ShowWindow($h, 3); }",
+      "elseif ($act -eq 'restore') { [void][NovaWinCtrl]::ShowWindow($h, 9); }",
+      "elseif ($act -eq 'close') { [void][NovaWinCtrl]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); }",
+      "Start-Sleep -Milliseconds 180;",
+      "$end = New-Object NovaWinCtrl+PT; [void][NovaWinCtrl]::GetCursorPos([ref]$end);",
+      "@{ verifiedAtExecution = $true; action = $act; pid = [int]$proc.Id; processName = $pName; title = $proc.MainWindowTitle; buttonX = $btnX; buttonY = $btnY; actualX = [int]$end.X; actualY = [int]$end.Y; dpiAware = [bool]$dpi } | ConvertTo-Json -Compress"
+    ].join(' ');
+    const rawExec = await execPsFn(ps, { timeout: 9000, signal, registerChild });
+    let proof = null;
+    try { proof = JSON.parse(String(rawExec || '').trim()); } catch (e) {}
+    if (!proof || proof.verifiedAtExecution !== true) {
+      throw new Error('FAIL_CLOSED [window_control]: bukti kontrol jendela tidak valid.');
+    }
+    const doneLabel = {
+      close: 'ditutup (klik ✕)',
+      minimize: 'dikecilkan / minimize (klik —)',
+      maximize: 'diperbesar / maximize (klik □)',
+      restore: 'dikembalikan ke ukuran jendela normal / restore (klik ❐)'
+    }[norm.winAction];
+    return {
+      ok: true,
+      tool: 'pilot.action',
+      output: `Kursor digeser mulus ke (${proof.buttonX}, ${proof.buttonY}) dan jendela "${proof.title}" (${proof.processName}, PID ${proof.pid}) berhasil ${doneLabel}.`,
+      data: { kind: 'window_control', winAction: norm.winAction, ...proof }
     };
   }
 

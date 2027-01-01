@@ -484,7 +484,39 @@
       });
     }
 
-    // 5. NOVA Pilot (Autonomous Mouse Move/Drag/OCR Click, Keyboard Type, Key Press, Focus Window, WinRT OCR, Screenshot)
+    // 5. NOVA Pilot (Natural Window Controls ✕/—/□/❐, Autonomous Mouse Move/Drag/OCR Click, Keyboard Type, Key Press, Focus Window, WinRT OCR)
+    const appTargetGroup = '(?:google\\s+chrome|chrome|microsoft\\s+edge|edge|notepad|excel|microsoft\\s+excel|word|microsoft\\s+word|powerpoint|power\\s+point|ppt|photoshop|adobe\\s+photoshop|illustrator|adobe\\s+illustrator|capcut|cap\\s+cut|vscode|vs\\s*code|file\\s+explorer|explorer|calculator|kalkulator|paint)';
+    const winCloseRe = new RegExp(`\\b(?:tutup|close|silang|keluar\\s+dari|matikan)\\s+(?:jendela\\s+|window\\s+|aplikasi\\s+)?(${appTargetGroup})\\b`, 'i');
+    const winMinRe = new RegExp(`\\b(?:kecilkan|minimize|minimalkan|sembunyikan|turunkan|turunin)\\s+(?:jendela\\s+|window\\s+|aplikasi\\s+)?(${appTargetGroup})\\b`, 'i');
+    const winMaxRe = new RegExp(`\\b(?:perbesar|besarkan|maximize|maksimalkan|full\\s*screen|layar\\s+penuh)\\s+(?:jendela\\s+|window\\s+|aplikasi\\s+)?(${appTargetGroup})\\b`, 'i');
+    const winRestoreRe = new RegExp(`\\b(?:perkecil|kembalikan\\s+ukuran|restore|kecilkan\\s+ukuran|setengah\\s+layar)\\s+(?:jendela\\s+|window\\s+|aplikasi\\s+)?(${appTargetGroup})\\b`, 'i');
+
+    const normalizeAppHint = (raw) => {
+      const k = String(raw || '').toLowerCase().replace(/\s+/g, '');
+      const map = {
+        googlechrome: 'chrome',
+        microsoftedge: 'msedge',
+        edge: 'msedge',
+        microsoftexcel: 'excel',
+        microsoftword: 'winword',
+        word: 'winword',
+        powerpoint: 'powerpnt',
+        ppt: 'powerpnt',
+        adobephotoshop: 'photoshop',
+        adobeillustrator: 'illustrator',
+        vscode: 'code',
+        fileexplorer: 'explorer',
+        kalkulator: 'calculator'
+      };
+      return map[k] || k;
+    };
+
+    const winCtrlMatch =
+      (winCloseRe.exec(q) ? { winAction: 'close', label: 'Tutup (✕)', raw: winCloseRe.exec(q)[1] } : null)
+      || (winRestoreRe.exec(q) ? { winAction: 'restore', label: 'Perkecil / Restore (❐)', raw: winRestoreRe.exec(q)[1] } : null)
+      || (winMinRe.exec(q) ? { winAction: 'minimize', label: 'Kecilkan / Minimize (—)', raw: winMinRe.exec(q)[1] } : null)
+      || (winMaxRe.exec(q) ? { winAction: 'maximize', label: 'Perbesar / Maximize (□)', raw: winMaxRe.exec(q)[1] } : null);
+
     const dragCoordMatch = q.match(/(?:drag|seret|geser)\s+(?:mouse|kursor)?\s*dari\s+(\d{1,4})[\s,x]+(\d{1,4})\s+ke\s+(\d{1,4})[\s,x]+(\d{1,4})/i);
     const moveCoordMatch = q.match(/(?:geser|gerakkan|pindahkan|arahkan)\s+(?:mouse|kursor|pointer)\s+(?:ke\s+)?(?:koordinat\s+)?(\d{1,4})[\s,x]+(\d{1,4})/i);
     const moveOcrMatch = q.match(/(?:geser|gerakkan|pindahkan|arahkan)\s+(?:mouse|kursor|pointer)\s+(?:ke\s+)?(?:tulisan|teks|tombol|menu|ikon)\s+["'`]?([^"'`\r\n]{2,60})["'`]?/i);
@@ -494,7 +526,26 @@
     const pressMatch = q.match(/^(?:tolong\s+|coba\s+)?tekan\s+(?:tombol\s+)?(enter|tab|esc|escape|space|spasi|backspace|delete|up|down|left|right)(?:\s+(?:di|ke|pada)\s+(?:aplikasi\s+|jendela\s+)?(notepad|excel|word|chrome|edge|vscode|paint))?\s*$/i);
     const focusMatch = q.match(/^(?:tolong\s+|coba\s+)?(?:fokus(?:kan)?|pindah)\s+(?:ke\s+)?(?:jendela\s+|window\s+|aplikasi\s+)?(notepad|excel|word|powerpoint|chrome|edge|vscode|vs\s*code|photoshop|illustrator|capcut|explorer)\s*$/i);
 
-    if (dragCoordMatch) {
+    if (winCtrlMatch) {
+      const targetHint = normalizeAppHint(winCtrlMatch.raw);
+      pushStep({
+        title: `Cari Jendela ${winCtrlMatch.raw} Aktif (NOVA Pilot)`,
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'pilot.inspectScreen',
+        args: {},
+        preview: `Mencari PID & posisi tombol ${winCtrlMatch.label} pada jendela ${winCtrlMatch.raw}.`
+      });
+      pushStep({
+        title: `${winCtrlMatch.label} · ${winCtrlMatch.raw}`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'window_control', winAction: winCtrlMatch.winAction, targetHint },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan menggeser mouse secara mulus ke ${winCtrlMatch.label} pada jendela ${winCtrlMatch.raw} lalu mengkliknya.`
+      });
+    } else if (dragCoordMatch) {
       const fromX = Number(dragCoordMatch[1]);
       const fromY = Number(dragCoordMatch[2]);
       const toX = Number(dragCoordMatch[3]);

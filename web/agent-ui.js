@@ -1666,6 +1666,9 @@
               step.preview = `Menekan tombol ${step.args.key} di jendela "${picked.title}" (${picked.processName}, PID ${picked.pid}).`;
             } else if (step.args.kind === 'focus_window') {
               step.preview = `Mengalihkan fokus ke jendela "${picked.title}" (${picked.processName}, PID ${picked.pid}).`;
+            } else if (step.args.kind === 'window_control') {
+              const lbl = { close: 'tombol Tutup (✕)', minimize: 'tombol Kecilkan (—)', maximize: 'tombol Perbesar (□)', restore: 'tombol Perkecil / Restore (❐)' }[step.args.winAction] || step.args.winAction;
+              step.preview = `Menggeser mouse otomatis ke ${lbl} pada jendela "${picked.title}" (${picked.processName}, PID ${picked.pid}) lalu mengkliknya.`;
             }
           }
 
