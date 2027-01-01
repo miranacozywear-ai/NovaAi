@@ -34,6 +34,7 @@
     lnaPermission: 'unknown', // 'granted' | 'prompt' | 'denied' | 'revoked' | 'unsupported' | 'unknown'
     companionConnected: false,
     companionAutoConnect: false,
+    pilotEnabled: false,
     localCompanionProxy: '',
     manualDisconnected: false,
     companionHalted: false,
@@ -238,6 +239,7 @@
       const diag = await apiCompanion('/api/diagnostics');
       state.companionConnected = true;
       state.companionHalted = Boolean(diag.halted);
+      state.pilotEnabled = Boolean(diag.pilotEnabled);
       state.diagnostics = diag.data;
       const [aud, sch, reg, mem] = await Promise.all([
         apiCompanion('/api/audit').catch(() => ({ data: [] })),
@@ -788,6 +790,17 @@
       </div>
       ${d ? `
         <div class="nh-card">
+          <div class="nh-card-head">
+            <span>NOVA Pilot Mode (Mouse, Keyboard &amp; OCR Layar)</span>
+            <span class="nh-tag ${state.pilotEnabled ? 'risk-low' : 'risk-medium'}">${state.pilotEnabled ? 'AKTIF' : 'TERKUNCI'}</span>
+          </div>
+          <div class="nh-muted">Mengizinkan NOVA membaca teks layar (WinRT OCR), memindahkan fokus jendela, mengetik teks, dan mengklik di Windows (tetap memakai verifikasi PID &amp; tombol persetujuan).</div>
+          <div class="nh-row">
+            <button type="button" class="nh-btn ${state.pilotEnabled ? '' : 'primary'}" id="nhPilotToggleBtn">${state.pilotEnabled ? 'Nonaktifkan Pilot Mode' : 'Aktifkan Pilot Mode'}</button>
+          </div>
+          <div class="nh-muted" id="nhPilotMsg"></div>
+        </div>
+        <div class="nh-card">
           <div class="nh-card-head"><span>Dashboard Performa Perangkat</span><span class="nh-tag">${esc(d.platform)} ${esc(d.arch)}</span></div>
           <div class="nh-muted"><strong>CPU:</strong> ${esc(d.cpuModel)} (${d.cpuCores} core)</div>
           <div class="nh-muted"><strong>RAM:</strong> ${d.freeMemMB} MB bebas dari ${d.totalMemMB} MB (${d.usedMemPct}% terpakai)</div>
@@ -845,6 +858,19 @@
       state.diagnostics = null;
       updateHeaderBadge();
       renderHub();
+    });
+    document.getElementById('nhPilotToggleBtn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('nhPilotToggleBtn');
+      const pMsg = document.getElementById('nhPilotMsg');
+      btn.disabled = true;
+      try {
+        const r = await apiCompanion('/api/pilot/toggle', { method: 'POST', body: { enabled: !state.pilotEnabled } });
+        state.pilotEnabled = Boolean(r.pilotEnabled);
+        renderHub();
+      } catch (e) {
+        btn.disabled = false;
+        if (pMsg) pMsg.textContent = 'Gagal mengubah Pilot Mode: ' + e.message;
+      }
     });
     document.getElementById('nhBenchRunBtn')?.addEventListener('click', async () => {
       const btn = document.getElementById('nhBenchRunBtn');
@@ -1565,6 +1591,54 @@
             step.preview = `Menyimpan dokumen "${step.args.path}" (${(content || '').length} karakter) ke NovaWorkspace. Cuplikan: "${snippet}${content.length > 180 ? '…' : ''}"`;
           }
 
+          if (step.tool === 'pilot.action' && step.args && (!step.args.expectedPid || !step.args.targetWindowTitle)) {
+            const inspEv = evidence.find(e => e.ok && e.tool === 'pilot.inspectScreen');
+            const wins = Array.isArray(inspEv?.data?.windows) ? inspEv.data.windows : (Array.isArray(inspEv?.data) ? inspEv.data : []);
+            const hint = String(step.args.targetHint || '').toLowerCase().trim();
+            const blockedProcs = new Set(['powershell', 'pwsh', 'cmd', 'regedit', 'taskmgr', 'mmc', 'conhost', 'windowsterminal', 'wt']);
+            const safeWins = wins.filter(w => {
+              const p = String(w.processName || '').toLowerCase();
+              const t = String(w.title || '').toLowerCase();
+              return w.pid > 0 && !blockedProcs.has(p) && !t.includes('nova ai');
+            });
+            let picked = null;
+            if (hint) {
+              picked = safeWins.find(w =>
+                String(w.processName || '').toLowerCase().includes(hint) ||
+                String(w.title || '').toLowerCase().includes(hint)
+              );
+            } else {
+              picked = safeWins.find(w => /notepad|excel|winword|code|chrome/i.test(String(w.processName || ''))) || safeWins[0];
+            }
+            if (!picked) {
+              evidence.push({
+                stepId: step.id,
+                title: step.title,
+                tool: step.tool,
+                agentRole: 'executor',
+                ok: false,
+                error: hint
+                  ? `Jendela "${hint}" belum ditemukan terbuka di Windows. Ucapkan "Buka ${hint}" terlebih dahulu ya.`
+                  : 'Belum ada jendela aplikasi target yang terbuka (mis. Notepad/Excel/Word) untuk diketik.'
+              });
+              continue;
+            }
+            step.args = {
+              ...step.args,
+              expectedPid: Number(picked.pid),
+              expectedProcessName: String(picked.processName || ''),
+              targetWindowTitle: String(picked.title || '')
+            };
+            delete step.args.targetHint;
+            if (step.args.kind === 'type_text') {
+              step.preview = `Mengetik "${String(step.args.text || '').slice(0, 80)}" ke jendela "${picked.title}" (${picked.processName}, PID ${picked.pid}).`;
+            } else if (step.args.kind === 'press_key') {
+              step.preview = `Menekan tombol ${step.args.key} di jendela "${picked.title}" (${picked.processName}, PID ${picked.pid}).`;
+            } else if (step.args.kind === 'focus_window') {
+              step.preview = `Mengalihkan fokus ke jendela "${picked.title}" (${picked.processName}, PID ${picked.pid}).`;
+            }
+          }
+
           if (step.requiresApproval) {
             pendingApprovalSteps.push(step);
             continue;
@@ -1652,7 +1726,7 @@
       async openSafeUrl(url) {
         if (!state.companionConnected) return { ok: false, error: 'Companion terputus.' };
         try {
-          const r = await apiCompanion('/api/execute', { method: 'POST', body: { tool: 'web.open', args: { url: String(url || '') } } });
+          const r = await apiCompanion('/api/tools/execute', { method: 'POST', body: { tool: 'web.open', args: { url: String(url || '') } } });
           return { ok: Boolean(r && r.ok), data: r.data };
         } catch (e) {
           return { ok: false, error: String(e && e.message || e) };

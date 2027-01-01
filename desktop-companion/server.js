@@ -301,6 +301,18 @@ function createCompanionServer({ stateDir, fetchImpl = fetch } = {}) {
         return sendJson(res, 200, { ok: true, data: result });
       }
 
+      if (urlPath === '/api/pilot/toggle') {
+        const nextVal = Boolean(body.enabled);
+        security.config.pilotEnabled = nextVal;
+        try {
+          const fs = require('fs');
+          const path = require('path');
+          fs.writeFileSync(path.join(security.stateDir, 'config.json'), JSON.stringify(security.config, null, 2), 'utf8');
+        } catch (e) {}
+        security.logAudit({ action: 'pilot.toggle', status: 'ok', detail: 'NOVA Pilot Mode diubah menjadi: ' + (nextVal ? 'AKTIF' : 'NONAKTIF') });
+        return sendJson(res, 200, { ok: true, pilotEnabled: nextVal });
+      }
+
       if (urlPath === '/api/rollback') {
         const out = security.executeRollback(body.rollbackId);
         return sendJson(res, 200, { ok: true, data: out });

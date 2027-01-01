@@ -484,8 +484,72 @@
       });
     }
 
-    // 5. NOVA Pilot (Read-Only Window Inspection, OpenUltron WinRT OCR, Screenshot Approval)
-    if (/\b(?:baca\s+teks\s+layar|ocr\s+layar|teks\s+di\s+layar)\b/i.test(norm)) {
+    // 5. NOVA Pilot (Keyboard Type, Key Press, Focus Window, WinRT OCR, Screenshot, Inspect Screen)
+    const typeMatch = q.match(/^(?:tolong\s+|coba\s+)?(?:ketik(?:kan)?|tulis(?:kan)?)\s+["'`]?(.+?)["'`]?(?:\s+(?:di|ke|pada)\s+(?:aplikasi\s+|jendela\s+)?(notepad|excel|word|powerpoint|chrome|edge|vscode|vs\s*code|paint|photoshop|illustrator|capcut|whatsapp))?\s*$/i);
+    const pressMatch = q.match(/^(?:tolong\s+|coba\s+)?tekan\s+(?:tombol\s+)?(enter|tab|esc|escape|space|spasi|backspace|delete|up|down|left|right)(?:\s+(?:di|ke|pada)\s+(?:aplikasi\s+|jendela\s+)?(notepad|excel|word|chrome|edge|vscode|paint))?\s*$/i);
+    const focusMatch = q.match(/^(?:tolong\s+|coba\s+)?(?:fokus(?:kan)?|pindah)\s+(?:ke\s+)?(?:jendela\s+|window\s+|aplikasi\s+)?(notepad|excel|word|powerpoint|chrome|edge|vscode|vs\s*code|photoshop|illustrator|capcut|explorer)\s*$/i);
+
+    if (typeMatch && !/\b(?:file|dokumen|laporan|catatan|novaworkspace|\.md|\.txt|\.csv)\b/i.test(norm)) {
+      const textToType = typeMatch[1].trim();
+      const targetHint = String(typeMatch[2] || '').trim().toLowerCase();
+      pushStep({
+        title: 'Inspeksi Jendela Aktif Windows (NOVA Pilot)',
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'pilot.inspectScreen',
+        args: {},
+        preview: 'Mencari PID & judul jendela target secara nyata sebelum mengetik.'
+      });
+      pushStep({
+        title: `Ketik Teks${targetHint ? ' di ' + targetHint : ''} (NOVA Pilot)`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'type_text', text: textToType, targetHint },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan mengetik "${textToType.slice(0, 80)}"${targetHint ? ` ke jendela ${targetHint}` : ''} (wajib persetujuan).`
+      });
+    } else if (pressMatch) {
+      const rawKey = pressMatch[1].toUpperCase();
+      const key = rawKey === 'ESCAPE' ? 'ESC' : (rawKey === 'SPASI' ? 'SPACE' : rawKey);
+      const targetHint = String(pressMatch[2] || '').trim().toLowerCase();
+      pushStep({
+        title: 'Inspeksi Jendela Aktif Windows (NOVA Pilot)',
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'pilot.inspectScreen',
+        args: {},
+        preview: 'Mencari PID & judul jendela target secara nyata sebelum menekan tombol.'
+      });
+      pushStep({
+        title: `Tekan Tombol ${key} (NOVA Pilot)`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'press_key', key, targetHint },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan menekan tombol ${key}${targetHint ? ` di ${targetHint}` : ''} (wajib persetujuan).`
+      });
+    } else if (focusMatch) {
+      const targetHint = focusMatch[1].trim().toLowerCase();
+      pushStep({
+        title: 'Inspeksi Jendela Aktif Windows (NOVA Pilot)',
+        agentRole: 'researcher',
+        target: 'desktop-companion',
+        tool: 'pilot.inspectScreen',
+        args: {},
+        preview: 'Mencari jendela target secara nyata sebelum memindahkan fokus.'
+      });
+      pushStep({
+        title: `Fokus Jendela ${targetHint} (NOVA Pilot)`,
+        agentRole: 'executor',
+        target: 'desktop-companion',
+        tool: 'pilot.action',
+        args: { kind: 'focus_window', targetHint },
+        requiresApproval: true,
+        preview: `NOVA Pilot akan mengalihkan fokus ke jendela ${targetHint} (wajib persetujuan).`
+      });
+    } else if (/\b(?:baca\s+teks\s+layar|ocr\s+layar|teks\s+di\s+layar)\b/i.test(norm)) {
       pushStep({
         title: 'Baca Teks Layar (OpenUltron WinRT OCR)',
         agentRole: 'executor',
