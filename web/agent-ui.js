@@ -1797,6 +1797,7 @@
             }
             step.args = {
               ...step.args,
+              autoFocus: true,
               expectedPid: Number(picked.pid),
               expectedProcessName: String(picked.processName || ''),
               targetWindowTitle: String(picked.title || '')

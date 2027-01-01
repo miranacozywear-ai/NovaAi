@@ -38,13 +38,14 @@ function escapePsSingle(str) {
   return String(str || '').replace(/'/g, "''");
 }
 
-function runPs(script, { timeout = 8000, signal, registerChild } = {}) {
+function runPs(script, { timeout = 15000, signal, registerChild } = {}) {
   return new Promise((resolve, reject) => {
     if (os.platform() !== 'win32') {
       return reject(new Error('NOVA Pilot UI Automation saat ini hanya mendukung Windows.'));
     }
-    const child = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      timeout,
+    const encoded = Buffer.from(String(script || ''), 'utf16le').toString('base64');
+    const child = execFile('powershell.exe', ['-STA', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+      timeout: Math.max(12000, Number(timeout) || 15000),
       windowsHide: true,
       signal
     }, (err, stdout, stderr) => {
@@ -474,7 +475,32 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
     };
   }
 
+async function focusApprovedPidWindow(expectedPid, { signal, registerChild, execPsFn = runPs } = {}) {
+  if (!expectedPid || os.platform() !== 'win32') return;
+  const ps = [
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class NovaFoc { [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool BringWindowToTop(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\"user32.dll\")] public static extern bool AttachThreadInput(uint a, uint b, bool f); [DllImport(\"kernel32.dll\")] public static extern uint GetCurrentThreadId(); }' -ErrorAction SilentlyContinue;",
+    `$p = Get-Process -Id ${Number(expectedPid)} -ErrorAction SilentlyContinue;`,
+    'if ($p -and $p.MainWindowHandle -ne 0) {',
+    '  $h = $p.MainWindowHandle;',
+    '  if ([NovaFoc]::IsIconic($h)) { [void][NovaFoc]::ShowWindow($h, 9); Start-Sleep -Milliseconds 120 };',
+    '  $fg = [NovaFoc]::GetForegroundWindow(); $me = [NovaFoc]::GetCurrentThreadId();',
+    '  [uint32]$p1=0; [uint32]$p2=0; $t1 = [NovaFoc]::GetWindowThreadProcessId($fg, [ref]$p1); $t2 = [NovaFoc]::GetWindowThreadProcessId($h, [ref]$p2);',
+    '  if ($t1 -ne $me -and $t1 -ne 0) { [void][NovaFoc]::AttachThreadInput($me, $t1, $true) };',
+    '  if ($t2 -ne $me -and $t2 -ne 0) { [void][NovaFoc]::AttachThreadInput($me, $t2, $true) };',
+    '  try { [void][NovaFoc]::BringWindowToTop($h); [void][NovaFoc]::SetForegroundWindow($h); } finally {',
+    '    if ($t1 -ne $me -and $t1 -ne 0) { [void][NovaFoc]::AttachThreadInput($me, $t1, $false) };',
+    '    if ($t2 -ne $me -and $t2 -ne 0) { [void][NovaFoc]::AttachThreadInput($me, $t2, $false) };',
+    '  };',
+    '  Start-Sleep -Milliseconds 180;',
+    '}'
+  ].join(' ');
+  await execPsFn(ps, { timeout: 12000, signal, registerChild });
+}
+
   if (norm.kind === 'type_text') {
+    if (args.autoFocus === true && !getForegroundFn) {
+      await focusApprovedPidWindow(norm.expectedPid, { signal, registerChild, execPsFn });
+    }
     // 1. Pre-execution simultaneous PID + window title verification
     await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
     // 2. Atomic execution-time re-verification right before SendKeys::SendWait (blocks TOCTOU focus steal)
@@ -484,7 +510,7 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
       expectedProcessName: norm.expectedProcessName,
       sendKeysPayload: norm.actualText
     });
-    const rawExec = await execPsFn(atomicPs, { timeout: 6000, signal, registerChild });
+    const rawExec = await execPsFn(atomicPs, { timeout: 15000, signal, registerChild });
     // Fail-closed: MUST have valid JSON execution proof with verifiedAtExecution === true & matching PID!
     let verifiedFg = parseExecutionProof(rawExec, norm.expectedPid, 'type_text');
     if (typeof getForegroundFn === 'function') {
@@ -507,6 +533,9 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
   }
 
   if (norm.kind === 'press_key') {
+    if (args.autoFocus === true && !getForegroundFn) {
+      await focusApprovedPidWindow(norm.expectedPid, { signal, registerChild, execPsFn });
+    }
     // 1. Pre-execution simultaneous PID + window title verification
     await verifyForegroundTarget(norm, { signal, registerChild, getForegroundFn, requireBoth: true });
     // 2. Atomic execution-time re-verification right before SendKeys::SendWait
@@ -516,7 +545,7 @@ async function executePilotAction(args = {}, security, { signal, execPsFn = runP
       expectedProcessName: norm.expectedProcessName,
       sendKeysPayload: norm.sendKeysToken
     });
-    const rawExec = await execPsFn(atomicPs, { timeout: 6000, signal, registerChild });
+    const rawExec = await execPsFn(atomicPs, { timeout: 15000, signal, registerChild });
     // Fail-closed: MUST have valid JSON execution proof with verifiedAtExecution === true & matching PID!
     let verifiedFg = parseExecutionProof(rawExec, norm.expectedPid, 'press_key');
     if (typeof getForegroundFn === 'function') {
